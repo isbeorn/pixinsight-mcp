@@ -1,84 +1,86 @@
-# PixInsight MCP Server
+# pixinsight-mcp
 
-Client-agnostic Model Context Protocol (`stdio`) server for controlling **PixInsight 1.9.5+ (V8 PJSR)** from **Claude**, **Antigravity**, or **Codex**.
+An MCP (`stdio`) server for driving **PixInsight 1.9.5+ (V8)** from Claude, Antigravity, or Codex.
 
-Supports both:
-- **Step-by-step interactive assist** with live auto-STF visual previews (`export_preview`), numeric stats, and rollback clones.
-- **Whole batch processing from scratch** (raw subframes → calibration → cosmetic correction → debayer → alignment → integration → linear prep → stretch) with on-disk checkpoints (`batch-manifest.json`).
+It runs short on-demand PJSR scripts inside your open PixInsight instance (`-x`), so PixInsight stays unlocked between tool calls and you can jump in manually at any point.
 
-Built for **OSC**, **Mono LRGB (+Ha)**, and **Mono Narrowband (SHO/HOO)** with **BlurXTerminator (BXT)** and **NoiseXTerminator (NXT)** support and **no StarXTerminator requirement** (auto-detects `StarNet2` if installed, or falls back to native PixInsight `StarMask`).
+## What It Does
 
----
+- **Interactive processing:** inspect stats and stretched/1:1 previews, clone before risky steps, mask, stretch, combine, and polish.
+- **Full pre-processing & batch runs:** scan raw FITS/XISF folders, calibrate, cosmetic-correct, debayer, grade subframes, run `LocalNormalization`, `2x Drizzle`, and save checkpoints (`batch-manifest.json`).
+- **Auto-detects your plugins:** uses BlurXTerminator, NoiseXTerminator (including v3 color/frequency separation), and StarNet2 or StarXTerminator when installed, falling back to native PixInsight `StarMask` if neither star-removal plugin is present.
+- **Workflows:** OSC, Mono LRGB (+Ha), Mono Narrowband (SHO, Foraxx SHO, HOO, dynamic Foraxx HOO + synthetic RGB stars).
 
 ## Requirements
 
-- **PixInsight 1.9.5+** (V8 scripting runtime)
-- **Node.js v22+**
-- Optional third-party plugins detected automatically via `get_capabilities`: BlurXTerminator, NoiseXTerminator, StarNet2, StarXTerminator, GraXpert
+- **PixInsight 1.9.5+** (tested on 1.9.6 / V8)
+- **Node.js 22+**
+- Optional plugins: BlurXTerminator, NoiseXTerminator, StarNet2 or StarXTerminator
 
----
-
-## Quick Start (Windows)
+## Setup
 
 ```powershell
-# 1. Install dependencies and build TypeScript
+git clone <repo-url>
+cd pixinsight-mcp
+
 npm install
 npm run build
-
-# 2. Configure bridge folders and ImageSolver paths (auto-detects C:\Program Files\PixInsight)
 npm run setup
+```
 
-# 3. Open PixInsight normally (no watcher script needed in default on-demand mode)
+Then open PixInsight normally and check the connection:
 
-# 4. Verify connectivity
+```powershell
 npm run ping
 ```
 
-### Bridge Modes (On-Demand Default vs. Optional Watcher)
+No watcher script is needed in the default on-demand mode.
 
-- **On-demand mode (default):** Each MCP tool call runs a short one-shot script via `PixInsight.exe --no-focus-stealing -x=...` inside your open PixInsight instance, then exits immediately. Between tool calls, PixInsight stays **100% unlocked** for manual editing on the same open images.
-- **Target a specific PixInsight slot:** Set `PIXINSIGHT_SLOT=2` to run against a second PixInsight instance launched with `PixInsight.exe -n=2 --no-focus-stealing`.
-- **Optional persistent watcher mode:** Set `PIXINSIGHT_BRIDGE_MODE=watcher` and run `pjsr/pixinsight-mcp-watcher.js` inside PixInsight if you want ~100 ms polling latency for tight loops. Use `scripts/windows/mcp-pause.bat`, `mcp-resume.bat`, and `mcp-stop.bat` to pause, resume, or stop the watcher.
+## Connect an MCP Client
 
----
-
-## Connecting MCP Clients
-
-Point any MCP client to `node D:\Projects\pixinsight-mcp\build\index.js` over `stdio`:
+Add the built server to your MCP client config (Antigravity, Claude Desktop / Claude Code, or Codex):
 
 ```json
 {
   "mcpServers": {
     "pixinsight": {
       "command": "node",
-      "args": ["D:\\Projects\\pixinsight-mcp\\build\\index.js"]
+      "args": ["<path-to-repo>/build/index.js"]
     }
   }
 }
 ```
 
-Works identically in:
-- **Antigravity** (MCP server configuration)
-- **Claude Desktop / Claude Code** (`claude_desktop_config.json` or `.mcp.json`)
-- **Codex** (`config.toml` MCP server entry)
+## Optional Environment Variables
 
----
+| Variable | Default | Purpose |
+|---|---|---|
+| `PIXINSIGHT_BRIDGE_MODE` | `ondemand` | `ondemand` runs one-shot `-x` scripts; `watcher` talks to `pjsr/pixinsight-mcp-watcher.js` |
+| `PIXINSIGHT_SLOT` | *(unset)* | Target a specific PixInsight instance slot (e.g. `2` for `PixInsight.exe -n=2`) |
+| `PIXINSIGHT_EXE` | auto-detected | Explicit path to `PixInsight.exe` |
+| `PIXINSIGHT_BRIDGE_DIR` | `~/.pixinsight-mcp/bridge` | Override bridge IPC directory |
 
-## Tool Groups
+In `watcher` mode, use `scripts/windows/mcp-pause.bat`, `mcp-resume.bat`, and `mcp-stop.bat` to pause or stop the watcher.
 
-- **Workspace & Introspection:** `ping_pixinsight`, `get_capabilities`, `describe_process`, `list_open_images`, `open_image`, `save_image`, `clone_image`, `restore_clone`, `close_image`, `purge_undo`, `run_script`
-- **Inspection:** `get_image_statistics`, `export_preview` (disk + inline MCP image), `inspect_fits_headers`
-- **Pre-Processing (From Scratch):** `scan_raw_dataset`, `integrate_calibration_master`, `calibrate_frames`, `cosmetic_correction`, `debayer_frames`, `measure_subframes`, `local_normalize`, `align_and_integrate`, `align_masters`, `drizzle_integrate`
-- **Post-Processing:** `remove_gradient` (GC/MGC/ABE/starless DBE), `plate_solve`, `color_calibrate`, `run_bxt`, `run_nxt` (with NXT v3 color/frequency separation), `resample_image` (`IntegerResample` / `Resample`), `crop_image`, `linear_fit`, `color_saturation`, `stretch_image`, `apply_curves`, `remove_green_cast`, `combine_channels` (RGB/LRGB/HaRGB/SHO/Foraxx/HOO/`hoo_foraxx`/`hoo_stars`/`synthetic_luminance`), `enhance_detail`, `run_pixelmath`
-- **Masks & Stars:** `create_mask`, `set_mask`, `extract_stars` (auto `StarNet2` / `StarXTerminator` / native `StarMask`), `clean_star_color`, `blend_stars`
-- **Batch Pipeline:** `plan_batch_pipeline`, `run_batch_pipeline`, `get_batch_status`
-- **MCP Prompts:** `pixinsight_assist`, `pixinsight_batch`
-- **Bundled Agent Skill:** `skills/pixinsight-narrowband` (end-to-end narrowband SHO/HOO workflow with `2× Drizzle → BXT → 1.0× IntegerResample`)
+## Tools Overview
 
----
+| Category | Tools |
+|---|---|
+| **Workspace** | `ping_pixinsight`, `get_capabilities`, `describe_process`, `list_open_images`, `open_image`, `save_image`, `clone_image`, `restore_clone`, `close_image`, `purge_undo`, `run_script` |
+| **Inspection** | `get_image_statistics`, `export_preview`, `inspect_fits_headers` |
+| **Pre-Processing** | `scan_raw_dataset`, `integrate_calibration_master`, `calibrate_frames`, `cosmetic_correction`, `debayer_frames`, `measure_subframes`, `local_normalize`, `align_and_integrate`, `align_masters`, `drizzle_integrate` |
+| **Post-Processing** | `remove_gradient` (`gc`/`mgc`/`abe`/`dbe`), `plate_solve`, `color_calibrate`, `run_bxt`, `run_nxt`, `resample_image`, `crop_image`, `linear_fit`, `color_saturation`, `stretch_image`, `apply_curves`, `remove_green_cast`, `combine_channels`, `enhance_detail`, `run_pixelmath` |
+| **Masks & Stars** | `create_mask`, `set_mask`, `extract_stars`, `clean_star_color`, `blend_stars` |
+| **Batch & Prompts** | `plan_batch_pipeline`, `run_batch_pipeline`, `get_batch_status` · Prompts: `pixinsight_assist`, `pixinsight_batch` |
 
-## Running Tests
+## Bundled Narrowband Skill
+
+`skills/pixinsight-narrowband/` contains a ready-to-use agent skill covering calibration, `LocalNormalization`, `2x Drizzle -> BXT -> 1.0x IntegerResample`, stretched `StarNet2` unscreen, dynamic SHO/HOO palettes, synthetic RGB stars, and `1:1` QA checks. Copy it into your agent's skills folder (for example `~/.agents/skills/pixinsight-narrowband`) to enable it globally.
+
+## Development & Checks
 
 ```powershell
-npm test
+npm test          # Unit + MCP stdio server + PJSR compliance tests
+npm run lint      # ESLint
+npm run smoke     # Live round-trip smoke test against a running PixInsight instance
 ```
