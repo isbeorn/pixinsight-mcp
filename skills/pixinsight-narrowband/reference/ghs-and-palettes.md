@@ -12,7 +12,8 @@ This reference defines the starless stretching, channel combination, selective c
 3. Separate stars with `extract_stars`:
    - `mode: "starnet2"`, **`linearData: false`** (enables `unscreen: true`).
    - Why stretched unscreen instead of `linearData: true`: `StarNet2` is trained on stretched data. Running it in linear subtraction mode leaves outer star halos and Newtonian diffraction spikes inside the starless nebula image and leaves truncated tiny star cores. Stretched `unscreen: true` pairs mathematically with `blend_stars(mode: "screen" | "protected_screen")`.
-4. Combine the already-stretched star layers into one clean RGB stars view:
+4. **Starless DBE for Stubborn Corner Gradients:** Automated `GradientCorrection` and degree-1 `ABE` often leave localized non-linear corner glows (such as low-altitude OIII skyglow). Run `remove_gradient` (`method: "dbe"`, `dbeSmoothing: 0.85`, `dbeExcludeCenter: true`) on each freshly starless channel (and once more at `dbeSmoothing: 0.88` after RGB combine if corner medians still differ by `> 0.005`). Starless DBE eliminates corner ramps cleanly without star-halo distortion or eating outer nebula shells.
+5. Combine the already-stretched star layers into one clean RGB stars view:
    - Prefer an HOO-style natural star blend (`R = Ha_stars`, `G = 0.45*Ha_stars + 0.55*OIII_stars`, `B = OIII_stars` via `run_pixelmath`) when `SII` stars are noisy, or `combine_channels(mode: "sho")` when all three channels have high SNR.
 
 ## 2. Secondary Starless GHS Stretching
@@ -40,9 +41,17 @@ When `Ha` and `OIII` carry much cleaner fine structure than `SII`:
    - Emission nebulae (Ha-dominated): `haWeight: 0.75`, `oWeight: 0.15`, `sWeight: 0.10`.
 2. Apply detail work (`HDRMT` / `LHE`) to `L_synth` (or directly on the RGB lightness), then fold `L_synth` into the color image via `combine_channels` (`mode: "lrgb"`, `lightnessWeight: 0.45`, `saturationWeight: 0.45`).
 
-## 4. Masked Selective Color Tuning (`color_saturation` & `apply_curves`)
+## 4. Green-Cast Removal & Masked Color Balance
 
-Always attach a **strict background-zeroed `RangeSelection` nebula mask** (`lowLimit` strictly above the sky median, e.g. `0.145` on a `0.095` background, `fuzziness: 0.12`, `smoothness: 18`, `blurSigma: 8`) **before** running `color_saturation`. Unmasked saturation amplifies background noise into red and cyan blotches.
+In `sho_foraxx` and Classic `sho`, overlapping `Ha` and `OIII` emission frequently creates a seafoam-green cast in transition rings. Fix it in order:
+
+1. **Targeted `SCNR`:** Call `remove_green_cast` (`amount: 0.60-0.65`, `protectionMethod: "average_neutral"`, `preserveLightness: true`).
+2. **Strict Background-Zeroed Nebula Mask:** Create a `RangeSelection` mask on `L_synth` with tight fuzziness (`lowLimit: 0.135`, `fuzziness: 0.035`, `smoothness: 12`, `blurSigma: 6` on a `0.095` sky floor). Keeping `lowLimit - fuzziness > skyMedian` keeps the dark sky at `0.000` while keeping faint outer Ha shells inside the nebula mask (preventing accidental outer-halo desaturation).
+3. **Masked Channel & Hue Refinement:** With the nebula mask attached:
+   - Pull `green` midtones gently down (`[0.35, 0.305]`, `[0.65, 0.585]`) and lift `red` / `blue` slightly (`apply_curves`).
+   - Shift `hue` (`apply_curves`, `channel: "hue"`) so yellow-greens (`~0.32 -> 0.25`) warm into copper/gold and cyan-greens (`~0.48 -> 0.54`) deepen into sapphire blue.
+   - Apply `color_saturation` to boost gold/crimson (`0.00-0.18`) and sapphire/cyan (`0.55-0.68`) while trimming residual green (`0.33`) and magenta (`0.83`).
+4. **Optional Magenta Cleanup:** Remove masks (or rely on mask-safe `clean_star_color`) and run light `clean_star_color` (`scnrAmount: 0.20`) if any magenta transition fringe appears. Never run raw `Invert -> SCNR -> Invert` manually through a feathered mask (`Inv_m(Inv_m(x)) != x`, which fogs partial-alpha regions toward `0.5` gray).
 
 Hue coordinates in `color_saturation` (`x` in `[0, 1]`):
 
@@ -69,18 +78,18 @@ Example balanced SHO boost (lifts gold and cyan/blue while keeping green/magenta
 
 Pair with gentle S-curve contrast (`apply_curves`, `channel: "rgb"`) and CIE `a`/`b` tweaks if needed.
 
-## 5. Masked Detail, Background Desaturation & NXT v3
+## 5. Core-to-Halo Dynamic Range, Sky Cleanup & NXT v3
 
-1. Keep the strict background-zeroed `RangeSelection` nebula mask attached (`set_mask`, `inverted: false`) so `HDRMT` and `LHE` never amplify sky noise into large blotches.
-2. **HDRMT (`enhance_detail`, `method: "hdrmt"`):** `numberOfLayers: 6`, `iterations: 1`, `toLightness: true`, `preserveHue: true`. Clone before running; blend `45-55%` with the clone via `run_pixelmath`.
-3. **Two-Scale LHE (`enhance_detail`, `method: "lhe"`):**
-   - Broad structure: `radius: 144`, `histogramBins: "Bit10"`, `contrastLimit: 1.7`, `amount: 0.22`.
-   - Fine knots/filaments: `radius: 28`, `histogramBins: "Bit10"`, `contrastLimit: 1.9`, `amount: 0.18`.
-4. **Background Chroma Cleanup:** Invert the nebula mask (`set_mask`, `action: "invert"`, selecting only the dark sky) and apply `apply_curves` (`channel: "saturation"`, e.g. `[[0,0],[0.5,0.18],[1,0.35]]`) to neutralize sky chroma blotches without touching nebula color. Then remove the mask (`set_mask`, `action: "remove"`).
+1. **Tight Core Mask for Glaring Cores:** Build a second `RangeSelection` mask targeting only the bright core/inner ring (`lowLimit: 0.36`, `fuzziness: 0.22`, `smoothness: 28`, `blurSigma: 20`). Attach it and run:
+   - **Core `HDRMT` (`enhance_detail`, `method: "hdrmt"`):** `numberOfLayers: 5`, `iterations: 1`, `toLightness: true`, `preserveHue: true`. Clone before running and blend **`60-70%` HDRMT + `30-40%` pre-HDR** via `run_pixelmath` to tame core brightness without creating dark halos.
+   - **Core Fine `LHE` (`enhance_detail`, `method: "lhe"`):** `radius: 48`, `histogramBins: "Bit10"`, `contrastLimit: 1.8`, `amount: 0.22` to crisp up inner knots and filaments.
+2. **Broad Nebula `LHE`:** Switch to the full nebula mask (`lowLimit: 0.135`, `fuzziness: 0.035`) and run `LHE` (`radius: 144`, `contrastLimit: 1.6`, `amount: 0.20`).
+3. **Background Chroma Cleanup:** Invert the nebula mask (`set_mask`, `action: "invert"`, selecting only dark sky) and apply `apply_curves` (`channel: "saturation"`, e.g. `[[0,0],[0.5,0.16],[1,0.32]]`), then remove the mask.
+4. **RGB (`K`) Dynamic-Range Curve:** Apply `apply_curves` on **`channel: "rgb"`** (`[[0,0],[0.095,0.085],[0.18,0.215],[0.34,0.385],[0.60,0.595],[0.82,0.765],[1,0.90]]`) to anchor the dark sky, lift the faint outer halo, and roll off bright core highlights. **Important:** Do not enter RGB sky coordinates on `channel: "lightness"` (CIE `L*` is perceptually gamma-encoded—RGB `0.11` sits near `L* = 0.40`, so an RGB-shaped curve on `L*` lifts the sky to bright gray).
 5. **NXT v3 Nonlinear Polish (`run_nxt`):**
-   - `enableColorSeparation: true`, `enableFrequencySeparation: true`, `frequencyScale: 8.0`, `detail: 0.20`, `iterations: 2`.
+   - `enableColorSeparation: true`, `enableFrequencySeparation: true`, `frequencyScale: 8.0`, `detail: 0.22`, `iterations: 2`.
    - `denoiseColorHighFreq: 0.95`, `denoiseColorLowFreq: 0.95` (eliminates remaining chroma mottle).
-   - `denoiseIntensityHighFreq: 0.55`, `denoiseIntensityLowFreq: 0.25-0.30` (smooths grain while keeping faint outer halo wisps intact).
+   - `denoiseIntensityHighFreq: 0.50`, `denoiseIntensityLowFreq: 0.25` (smooths grain while keeping faint outer halo wisps intact).
 
 ## 6. Star Cleanup, Protected Reblend & 1:1 QA
 

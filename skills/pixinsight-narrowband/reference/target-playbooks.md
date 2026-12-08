@@ -8,16 +8,15 @@ Use these target-class adjustments alongside the core workflow in [../SKILL.md](
 - **Pre-Processing:**
   - Often shot at lower altitude (e.g., Helix from northern latitudes): `useLocalNormalization: true` (`localNormalizationScale: 1024`) is mandatory to remove session-long sky gradient drift.
   - `2x Drizzle -> BXT -> 1.0x IntegerResample` is high value for resolving fine radial cometary knots.
-- **Linear Prep:**
-  - `GradientCorrection`: `scale: 5`, `smoothness: 0.4` works cleanly because the nebula occupies the center with ample background sky around it.
+- **Linear & Starless Prep:**
+  - `GradientCorrection`: `scale: 5`, `smoothness: 0.4` removes broad tilt; follow after `StarNet2` (`linearData: false`, `unscreen: true`) with smooth starless `remove_gradient` (`method: "dbe"`, `dbeSmoothing: 0.85`, `dbeExcludeCenter: true`) to eliminate localized low-altitude corner glows (especially in OIII) without touching the outer halo.
   - `BXT` Pass 2: `sharpenNonstellar: 0.45`, `sharpenStars: 0.25`, `adjustStarHalos: -0.15`.
 - **Stretching & Palette:**
-  - Use **Foraxx SHO** (or Classic SHO with gentle `SCNR 0.70`) so the OIII teal/cyan inner eye contrasts cleanly against copper/gold Ha+SII outer rings.
-  - Stretch starless channels with 2-3 iterative GHS passes using `ghsHP: 0.80-0.90` on OIII so the bright ring never clips while faint outer arcs emerge.
-- **Detail & Denoise:**
-  - Masked `HDRMT` (`6` layers, blended `40-60%` if strong) reveals radial knots inside the bright ring.
-  - Two-scale `LHE` (`radius: 144` @ `0.25`, then `radius: 28` @ `0.20`).
-  - NXT v3: `denoiseColorLowFreq: 0.85`, `denoiseIntensityLowFreq: 0.25` to keep faint outer halo rings smooth and unbroken.
+  - Use **Foraxx SHO** + `remove_green_cast(0.65)` + masked `green`/`red`/`blue`/`hue` curves so the OIII inner eye reads as deep sapphire/ice blue rather than seafoam green, contrasting cleanly against copper-crimson Ha+SII outer shells.
+  - Stretch starless channels with `ghsHP: 0.75-0.80` on `OIII`/`Ha` so the bright inner ring never clips while faint outer arcs emerge.
+- **Detail, Core Balance & Denoise:**
+  - Use a tight bright-core mask (`lowLimit: 0.36`, `blurSigma: 20`) for `HDRMT` (`5` layers, blended `65%`) + core `LHE` (`radius: 48`, `amount: 0.22`) to resolve radial cometary knots and pull down core glare, plus broad nebula `LHE` (`radius: 144`, `amount: 0.20`) and an RGB (`K`) dynamic-range curve to elevate the faint outer halo.
+  - NXT v3: `denoiseColorHighFreq/LowFreq: 0.95`, `denoiseIntensityLowFreq: 0.25`, `frequencyScale: 8.0`, `iterations: 2` to keep the dark sky blotch-free and outer halo rings smooth.
 
 ## 2. Bright Emission Nebulae & Ionization Fronts (e.g., Rosette, Soul, Lagoon, Orion, Pillars)
 

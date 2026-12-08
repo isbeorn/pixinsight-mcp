@@ -21,6 +21,17 @@ const DEFAULT_ABE_DEGREE = 2;
 const MAX_ABE_DEGREE = 6;
 const ABE_CORRECTION_SUBTRACT = 1;
 const ABE_CORRECTION_DIVIDE = 2;
+const DEFAULT_DBE_SMOOTHING = 0.85;
+const MIN_DBE_SMOOTHING = 0.05;
+const MAX_DBE_SMOOTHING = 1.0;
+const DEFAULT_DBE_RADIUS = 60;
+const MIN_DBE_RADIUS = 10;
+const MAX_DBE_RADIUS = 150;
+const DEFAULT_DBE_EXCLUDE_RX = 0.27;
+const DEFAULT_DBE_EXCLUDE_RY = 0.34;
+const DEFAULT_DBE_AXIAL_COUNT = 6;
+const DBE_SAMPLE_GRID_X = [0.04, 0.22, 0.4, 0.58, 0.78, 0.96];
+const DBE_SAMPLE_GRID_Y = [0.04, 0.28, 0.5, 0.74, 0.96];
 
 const DEFAULT_BXT_SHARPEN_STARS = 0.25;
 const DEFAULT_BXT_SHARPEN_NONSTELLAR = 0.5;
@@ -85,17 +96,52 @@ const DEFAULT_HDRMT_LAYERS = 6;
 const MAX_HDRMT_ITERATIONS = 4;
 const MIN_CURVE_POINTS = 2;
 
+function buildDefaultDbeSamples(
+  excludeCenter: boolean,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number
+): [number, number][] {
+  const pts: [number, number][] = [];
+
+  for (const y of DBE_SAMPLE_GRID_Y) {
+    for (const x of DBE_SAMPLE_GRID_X) {
+      if (excludeCenter && rx > 0 && ry > 0) {
+        const dx = (x - cx) / rx;
+        const dy = (y - cy) / ry;
+
+        if (dx * dx + dy * dy <= 1.0) {
+          continue;
+        }
+      }
+
+      pts.push([x, y]);
+    }
+  }
+
+  return pts;
+}
+
 export async function execGradientRemoval(
   bridge: BridgeClient,
   params: {
     viewId: string;
-    method: 'gc' | 'mgc' | 'abe';
+    method: 'gc' | 'mgc' | 'abe' | 'dbe';
     scale?: number;
     smoothness?: number;
     polyDegree?: number;
     tolerance?: number;
     correction?: 'subtract' | 'divide';
     discardModel?: boolean;
+    dbeSamples?: [number, number][];
+    dbeSmoothing?: number;
+    dbeSampleRadius?: number;
+    dbeExcludeCenter?: boolean;
+    dbeExcludeCenterX?: number;
+    dbeExcludeCenterY?: number;
+    dbeExcludeRadiusX?: number;
+    dbeExcludeRadiusY?: number;
   }
 ): Promise<string> {
   const { viewId, method } = params;
@@ -119,6 +165,77 @@ export async function execGradientRemoval(
       P.gradientScale = ${params.scale ?? DEFAULT_MGC_SCALE};
       var ok = P.executeOn(v);
       if (ok === false) throw new Error('MultiscaleGradientCorrection returned false.');
+    `;
+  } else if (method === 'dbe') {
+    const corrNum =
+      params.correction === 'divide' ? ABE_CORRECTION_DIVIDE : ABE_CORRECTION_SUBTRACT;
+    const rad = params.dbeSampleRadius ?? DEFAULT_DBE_RADIUS;
+    const smoothing = params.dbeSmoothing ?? DEFAULT_DBE_SMOOTHING;
+    const sampleCoords =
+      params.dbeSamples && params.dbeSamples.length >= MIN_CURVE_POINTS
+        ? params.dbeSamples
+        : buildDefaultDbeSamples(
+            params.dbeExcludeCenter !== false,
+            params.dbeExcludeCenterX ?? 0.5,
+            params.dbeExcludeCenterY ?? 0.5,
+            params.dbeExcludeRadiusX ?? DEFAULT_DBE_EXCLUDE_RX,
+            params.dbeExcludeRadiusY ?? DEFAULT_DBE_EXCLUDE_RY
+          );
+
+    opCode = `
+      ${pjsrRequireProcess('DynamicBackgroundExtraction')}
+      var img = v.image;
+      var w = img.width;
+      var h = img.height;
+      var nCh = img.numberOfChannels;
+      var rad = ${rad};
+      var coords = ${JSON.stringify(sampleCoords)};
+      var dataRows = [];
+      var sampleRows = [];
+      for (var i = 0; i < coords.length; ++i) {
+        var nx = coords[i][0];
+        var ny = coords[i][1];
+        var px = Math.round(nx * w);
+        var py = Math.round(ny * h);
+        img.selectedRect = new Rect(
+          Math.max(0, px - rad), Math.max(0, py - rad),
+          Math.min(w, px + rad), Math.min(h, py + rad)
+        );
+        img.selectedChannel = 0;
+        var z0 = img.median();
+        var z1 = z0;
+        var z2 = z0;
+        if (nCh >= 3) {
+          img.selectedChannel = 1;
+          z1 = img.median();
+          img.selectedChannel = 2;
+          z2 = img.median();
+        }
+        dataRows.push([nx, ny, z0, 1.0, z1, 1.0, z2, 1.0]);
+        // PI 1.9.6 requires numeric isFixed (1) and axialCount in [3..24].
+        sampleRows.push([nx, ny, rad, 0, ${DEFAULT_DBE_AXIAL_COUNT}, 1, z0, 1.0, z1, 1.0, z2, 1.0]);
+      }
+      img.resetSelections();
+      var P = new DynamicBackgroundExtraction;
+      P.data = dataRows;
+      P.samples = sampleRows;
+      P.imageWidth = w;
+      P.imageHeight = h;
+      P.numberOfChannels = nCh;
+      P.derivativeOrder = 2;
+      P.smoothing = ${smoothing};
+      P.tolerance = ${params.tolerance ?? 3.0};
+      P.shadowsRelaxation = 5.0;
+      P.minSampleFraction = 0.05;
+      P.minWeight = 0.50;
+      P.defaultSampleRadius = rad;
+      P.downsample = 2;
+      P.targetCorrection = ${corrNum};
+      P.normalize = true;
+      P.discardModel = ${params.discardModel !== false ? 'true' : 'false'};
+      P.replaceTarget = true;
+      var ok = P.executeOn(v);
+      if (ok === false) throw new Error('DynamicBackgroundExtraction returned false.');
     `;
   } else {
     // Numeric enum values (1=Subtract, 2=Divide) avoid PI 1.9.x enum rename breakage.
@@ -552,14 +669,14 @@ export async function execStretch(
 export function registerProcessingTools(server: McpServer, bridge: BridgeClient): void {
   server.tool(
     'remove_gradient',
-    'Remove background light-pollution gradients using GradientCorrection (default), MultiscaleGradientCorrection, or AutomaticBackgroundExtractor (subtracts model in place).',
+    'Remove background light-pollution gradients using GradientCorrection (gc), MultiscaleGradientCorrection (mgc), AutomaticBackgroundExtractor (abe), or starless DynamicBackgroundExtraction (dbe) with perimeter/corner samples.',
     {
       viewId: z.string().describe('Open view ID'),
       method: z
-        .enum(['gc', 'mgc', 'abe'])
+        .enum(['gc', 'mgc', 'abe', 'dbe'])
         .default('gc')
         .describe(
-          'gc = GradientCorrection, mgc = MultiscaleGradientCorrection, abe = AutomaticBackgroundExtractor'
+          'gc = GradientCorrection, mgc = MultiscaleGradientCorrection, abe = AutomaticBackgroundExtractor, dbe = DynamicBackgroundExtraction (ideal on starless images with localized corner gradients)'
         ),
       scale: z.number().optional().describe('Gradient scale (default 5 for GC, 1024 for MGC)'),
       smoothness: z.number().optional().describe('Smoothness for GC (default 0.4)'),
@@ -570,12 +687,62 @@ export function registerProcessingTools(server: McpServer, bridge: BridgeClient)
         .max(MAX_ABE_DEGREE)
         .default(DEFAULT_ABE_DEGREE)
         .describe('Polynomial degree for ABE'),
-      tolerance: z.number().default(1.0).describe('Sample rejection tolerance for ABE'),
+      tolerance: z
+        .number()
+        .optional()
+        .describe('Sample rejection tolerance (ABE default 1.0, DBE default 3.0)'),
       correction: z
         .enum(['subtract', 'divide'])
         .default('subtract')
-        .describe('ABE correction mode'),
+        .describe('ABE/DBE correction mode'),
       discardModel: z.boolean().default(true).describe('Discard background model window'),
+      dbeSamples: z
+        .array(z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]))
+        .optional()
+        .describe('Optional explicit normalized [x, y] sample coordinates in [0, 1] for DBE'),
+      dbeSmoothing: z
+        .number()
+        .min(MIN_DBE_SMOOTHING)
+        .max(MAX_DBE_SMOOTHING)
+        .default(DEFAULT_DBE_SMOOTHING)
+        .describe('DBE smoothing factor (0.80-0.90 recommended for broad corner gradients)'),
+      dbeSampleRadius: z
+        .number()
+        .int()
+        .min(MIN_DBE_RADIUS)
+        .max(MAX_DBE_RADIUS)
+        .default(DEFAULT_DBE_RADIUS)
+        .describe('DBE sample box half-size in pixels (default 60)'),
+      dbeExcludeCenter: z
+        .boolean()
+        .default(true)
+        .describe(
+          'Exclude a central ellipse from auto-generated DBE samples (protects centered targets/planetary nebulae)'
+        ),
+      dbeExcludeCenterX: z
+        .number()
+        .min(0)
+        .max(1)
+        .default(0.5)
+        .describe('DBE exclusion ellipse center X'),
+      dbeExcludeCenterY: z
+        .number()
+        .min(0)
+        .max(1)
+        .default(0.5)
+        .describe('DBE exclusion ellipse center Y'),
+      dbeExcludeRadiusX: z
+        .number()
+        .min(0)
+        .max(1)
+        .default(DEFAULT_DBE_EXCLUDE_RX)
+        .describe('DBE exclusion ellipse X radius'),
+      dbeExcludeRadiusY: z
+        .number()
+        .min(0)
+        .max(1)
+        .default(DEFAULT_DBE_EXCLUDE_RY)
+        .describe('DBE exclusion ellipse Y radius'),
     },
     async (params) => {
       try {

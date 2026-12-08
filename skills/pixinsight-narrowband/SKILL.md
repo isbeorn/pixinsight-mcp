@@ -12,7 +12,7 @@ Process mono narrowband data (`Ha`, `OIII`, `SII`) in PixInsight 1.9.5+ using `p
 - **Check capabilities first:** Call `ping_pixinsight` and `get_capabilities`. Use `StarNet2` when installed (`mode: "starnet2"`); fall back to native `StarMask` only if no star-removal plugin exists.
 - **Protect source data:** Write all calibration, drizzle, and export files to a separate output directory. Never overwrite raw subframes.
 - **Clone before mutating:** Call `clone_image` before destructive steps (`run_bxt`, `stretch_image`, `enhance_detail`, `run_nxt`, `apply_curves`, `color_saturation`). Roll back with `restore_clone` if artifacts appear.
-- **Gate every milestone:** Run `get_image_statistics` (target background `0.08-0.12`, zero highlight clipping) and inspect `export_preview` across **full frame** plus three `1:1` regions (**nebula core**, **bright stars**, and **dark background sky**) before finalizing.
+- **Gate every milestone:** Run `get_image_statistics` (target background `0.08-0.13`, zero highlight clipping) and inspect `export_preview` across **full frame** plus `1:1` crops of **nebula core**, **bright stars**, and **dark sky / corners** before finalizing.
 - **Support two modes:** In **Interactive Assist** mode, pause and show previews after each phase. In **Full-Run** mode, execute end-to-end and pause only on palette selection (Foraxx SHO vs. Classic SHO vs. HOO) unless the user pre-selected one.
 
 ## Workflow Checklist
@@ -60,22 +60,23 @@ Follow exact thresholds and parameters in [reference/preprocessing-drizzle.md](r
 1. Apply SNR-aware linear `run_nxt` to each `1.0x` master (`denoise: 0.40-0.45` on strong `Ha`, `0.50` on `OIII`, `0.65-0.75` on faint `SII`) so noisy channels do not turn into background blotches when stretched.
 2. Apply a gentle initial `stretch_image` (`method: "ghs"`) on each stars-included master to bring background medians to `~0.10` with natural, full-size Gaussian star profiles.
 3. Run `extract_stars` (`mode: "starnet2"`, **`linearData: false`** so `unscreen: true`) on each stretched master. Avoid `linearData: true` with `StarNet2`, which leaves star halos and diffraction spikes in the starless image.
-4. Combine the already-stretched unscreened star layers (`Ha` + `OIII` HOO-style blend or `SHO` if `SII` is clean) into `Stars_Clean` for Phase 7.
+4. Run smooth starless `remove_gradient` (`method: "dbe"`, `dbeSmoothing: 0.85`, perimeter/corner samples outside the nebula halo) on each starless channel if any localized corner gradient remains.
+5. Combine the already-stretched unscreened star layers (`Ha` + `OIII` HOO-style blend or `SHO` if `SII` is clean) into `Stars_Clean` for Phase 7.
 
-### Phase 5: Starless Stretch, Palette & Masked Color
+### Phase 5: Starless Stretch, Palette & Green-Cast Color Balance
 
 Follow [reference/ghs-and-palettes.md](reference/ghs-and-palettes.md):
 
-1. Apply secondary starless-only `stretch_image` (`method: "ghs"`) passes to lift faint outer shells while keeping `ghsHP` active on bright cores and keeping low-SNR `SII` restrained.
-2. Combine into `sho_foraxx` (default dynamic Hubble), `sho` (classic Hubble + `remove_green_cast`), or `hoo`.
-3. Optionally build `synthetic_luminance` (`combine_channels`, `mode: "synthetic_luminance"`) and fold detail back via `mode: "lrgb"`.
-4. Build a strict **background-zeroed** `RangeSelection` nebula mask (`create_mask`, `maskType: "range"`, `lowLimit` strictly above sky median, e.g., `0.145` on a `0.095` background) and attach it before calling `color_saturation` so sky noise is never saturated into blotches.
+1. Apply secondary starless-only `stretch_image` (`method: "ghs"`) passes (`ghsHP: 0.75-0.82` on bright cores) to lift faint outer shells while keeping low-SNR `SII` restrained.
+2. Combine into `sho_foraxx` (default dynamic Hubble), `sho` (classic Hubble), or `hoo`, optionally fold `synthetic_luminance` via `mode: "lrgb"`, and run one final smooth starless `remove_gradient` (`method: "dbe"`, `dbeSmoothing: 0.88`) if corners differ by `> 0.005`.
+3. Remove excess green cast with `remove_green_cast` (`amount: 0.60-0.65`, `average_neutral`).
+4. Build a strict **background-zeroed** `RangeSelection` nebula mask (`lowLimit: 0.135`, `fuzziness: 0.035` on a `0.095` sky so sky is `0.000` while faint outer shells stay inside the mask), attach it, and refine color with `apply_curves` (`green`, `red`, `blue`, `hue`) + `color_saturation`. Remove mask before running light `clean_star_color` (`0.20`) if any magenta tint appears.
 
-### Phase 6: Masked Detail, Background Desaturation & NXT v3
+### Phase 6: Core HDR Compression, Sky Desaturation & NXT v3
 
-1. With the background-zeroed `RangeSelection` mask attached, compress bright cores with `enhance_detail` (`method: "hdrmt"`, `numberOfLayers: 6`, `toLightness: true`, `preserveHue: true`, blended `45-55%` with clone) and run two-scale `enhance_detail` (`method: "lhe"`): `radius: 144` (`amount: 0.22`) then `radius: 28` (`amount: 0.18`).
-2. Invert the nebula mask (`set_mask`, `action: "invert"`, selecting dark sky only) and apply a gentle `apply_curves` (`channel: "saturation"`) reduction to neutralize residual background chroma. Remove mask afterward.
-3. Run NXT v3 with color and frequency separation (`enableColorSeparation: true`, `enableFrequencySeparation: true`, `frequencyScale: 8.0`, `iterations: 2`): strong chroma denoise (`0.90-0.95`) and low intensity low-frequency denoise (`0.25-0.30`).
+1. Build a tight **bright-core** `RangeSelection` mask (`lowLimit: 0.36`, `fuzziness: 0.22`, `blurSigma: 20`) to compress glaring cores without touching outer shells: run `enhance_detail` (`method: "hdrmt"`, `numberOfLayers: 5`, blended `65%` with clone) and core `enhance_detail` (`method: "lhe"`, `radius: 48`, `amount: 0.22`).
+2. Switch to the full nebula mask for broad `LHE` (`radius: 144`, `amount: 0.20`), then invert the mask (dark sky only) and reduce sky saturation gently (`apply_curves`, `channel: "saturation"`).
+3. Remove mask, balance core vs. outer halo with an **RGB (`K`)** curve (`apply_curves`, `channel: "rgb"`—never use RGB values on CIE `L*`, which lifts sky gray!), and run 2-iteration NXT v3 (`denoiseColor: 0.95`, `denoiseIntensityLowFreq: 0.25`, `frequencyScale: 8.0`).
 
 ### Phase 7: Star Cleanup, Reblend & 1:1 QA
 

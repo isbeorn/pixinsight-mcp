@@ -7,6 +7,7 @@ import {
   pjsrCapabilitiesSnippet,
   pjsrCreateWindowFromImage,
   pjsrRequireView,
+  pjsrSafeCloseWindowSnippet,
   pjsrUndoNoSwapExpr,
 } from '../pjsr-helpers/builders.js';
 import type { PixInsightCapabilities } from '../types.js';
@@ -62,15 +63,32 @@ export async function execCleanStarColor(
       if (!v.image.isColor) {
         throw new Error('clean_star_color requires an RGB color view: ' + v.id);
       }
+      var hadMask = v.window.maskEnabled;
       var INV = new Invert;
-      if (INV.executeOn(v) === false) throw new Error('First Invert returned false.');
+      // Disable mask around both Invert passes so partial-alpha mask pixels do not fog toward 0.5 gray.
+      v.window.maskEnabled = false;
+      if (INV.executeOn(v) === false) {
+        v.window.maskEnabled = hadMask;
+        throw new Error('First Invert returned false.');
+      }
+      v.window.maskEnabled = hadMask;
       var S = new SCNR;
       S.colorToRemove = SCNR.Green;
       S.amount = ${amount};
       S.protectionMethod = ${methodConst};
       S.preserveLightness = true;
-      if (S.executeOn(v) === false) throw new Error('SCNR returned false during magenta cleanup.');
-      if (INV.executeOn(v) === false) throw new Error('Second Invert returned false.');
+      if (S.executeOn(v) === false) {
+        v.window.maskEnabled = false;
+        INV.executeOn(v);
+        v.window.maskEnabled = hadMask;
+        throw new Error('SCNR returned false during magenta cleanup.');
+      }
+      v.window.maskEnabled = false;
+      if (INV.executeOn(v) === false) {
+        v.window.maskEnabled = hadMask;
+        throw new Error('Second Invert returned false.');
+      }
+      v.window.maskEnabled = hadMask;
       ${satCode}
       return 'Cleaned magenta star color on ' + v.id + ' (scnrAmount=' + ${amount} + ', satBoost=' + ${satBoost} + ')';
     })();
@@ -412,15 +430,20 @@ export function registerMaskAndStarTools(server: McpServer, bridge: BridgeClient
               P.linear = ${linearData ? 'true' : 'false'};
               P.upsample = false;
               P.executeOn(v);
-              var starsWin = null;
+              var newWins = [];
               var afterWs = ImageWindow.windows;
               for (var i = 0; i < afterWs.length; ++i) {
                 if (beforeIds.indexOf(afterWs[i].mainView.id) < 0) {
-                  starsWin = afterWs[i];
-                  break;
+                  newWins.push(afterWs[i]);
                 }
               }
+              var starsWin = newWins.length > 0 ? newWins[0] : null;
               if (starsWin) starsWin.mainView.id = ${jsStr(outId)};
+              // Close any extra auxiliary window (e.g. star_unscreen) left behind by StarNet2.
+              for (var k = 1; k < newWins.length; ++k) {
+                var extraWin = newWins[k];
+                ${pjsrSafeCloseWindowSnippet('extraWin')}
+              }
               return JSON.stringify({
                 method: 'starnet2',
                 starlessViewId: v.id,
@@ -443,15 +466,20 @@ export function registerMaskAndStarTools(server: McpServer, bridge: BridgeClient
               P.unscreen = ${linearData ? 'false' : 'true'};
               P.overlap = 0.20;
               P.executeOn(v);
-              var starsWin = null;
+              var newWins = [];
               var afterWs = ImageWindow.windows;
               for (var i = 0; i < afterWs.length; ++i) {
                 if (beforeIds.indexOf(afterWs[i].mainView.id) < 0) {
-                  starsWin = afterWs[i];
-                  break;
+                  newWins.push(afterWs[i]);
                 }
               }
+              var starsWin = newWins.length > 0 ? newWins[0] : null;
               if (starsWin) starsWin.mainView.id = ${jsStr(outId)};
+              // Close any extra auxiliary window (e.g. star_unscreen) left behind by StarNet2.
+              for (var k = 1; k < newWins.length; ++k) {
+                var extraWin = newWins[k];
+                ${pjsrSafeCloseWindowSnippet('extraWin')}
+              }
               return JSON.stringify({
                 method: 'starxterminator',
                 starlessViewId: v.id,

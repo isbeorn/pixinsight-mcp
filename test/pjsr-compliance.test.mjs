@@ -190,6 +190,13 @@ test('narrowband upgrade tools emit verified PI 1.9.6 PJSR properties', async ()
       scnrAmount: 0.85,
     });
 
+    await execGradientRemoval(bridge, {
+      viewId: 'Helix_SHO',
+      method: 'dbe',
+      dbeSmoothing: 0.85,
+      dbeSampleRadius: 60,
+    });
+
     const dummyReg = join(base, 'frame1_r.xisf');
     const dummyXdrz = join(base, 'frame1_r.xdrz');
     await writeFile(dummyReg, 'xisf', 'utf-8');
@@ -209,7 +216,7 @@ test('narrowband upgrade tools emit verified PI 1.9.6 PJSR properties', async ()
       dropShrink: 0.9,
     });
 
-    assert.equal(scripts.length, 8);
+    assert.equal(scripts.length, 9);
     assert.ok(scripts[0].includes('new IntegerResample'));
     assert.ok(scripts[0].includes('P.zoomFactor = -2'));
     assert.ok(scripts[0].includes('IntegerResample.Average'));
@@ -231,13 +238,18 @@ test('narrowband upgrade tools emit verified PI 1.9.6 PJSR properties', async ()
 
     assert.ok(scripts[5].includes('new Invert'));
     assert.ok(scripts[5].includes('SCNR.Green'));
+    assert.ok(scripts[5].includes('v.window.maskEnabled = false'));
 
-    assert.ok(scripts[6].includes('new LocalNormalization'));
-    assert.ok(scripts[6].includes('P.generateNormalizationData = true'));
+    assert.ok(scripts[6].includes('new DynamicBackgroundExtraction'));
+    assert.ok(scripts[6].includes('P.targetCorrection = 1'));
+    assert.ok(scripts[6].includes('P.smoothing = 0.85'));
 
-    assert.ok(scripts[7].includes('new DrizzleIntegration'));
-    assert.ok(scripts[7].includes('P.scale = 2'));
-    assert.ok(scripts[7].includes('P.dropShrink = 0.9'));
+    assert.ok(scripts[7].includes('new LocalNormalization'));
+    assert.ok(scripts[7].includes('P.generateNormalizationData = true'));
+
+    assert.ok(scripts[8].includes('new DrizzleIntegration'));
+    assert.ok(scripts[8].includes('P.scale = 2'));
+    assert.ok(scripts[8].includes('P.dropShrink = 0.9'));
   } finally {
     stop();
     await rm(base, { recursive: true, force: true });
