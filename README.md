@@ -73,9 +73,12 @@ In `watcher` mode, use `scripts/windows/mcp-pause.bat`, `mcp-resume.bat`, and `m
 | **Masks & Stars** | `create_mask`, `set_mask`, `extract_stars`, `clean_star_color`, `blend_stars` |
 | **Batch & Prompts** | `plan_batch_pipeline`, `run_batch_pipeline`, `get_batch_status` · Prompts: `pixinsight_assist`, `pixinsight_batch` |
 
-## Bundled Narrowband Skill
+## Bundled Skills
 
-`skills/pixinsight-narrowband/` contains a ready-to-use agent skill covering calibration, `LocalNormalization`, `2x Drizzle -> BXT -> 1.0x IntegerResample`, stretched `StarNet2` unscreen, dynamic SHO/HOO palettes, synthetic RGB stars, and `1:1` QA checks. Copy it into your agent's skills folder (for example `~/.agents/skills/pixinsight-narrowband`) to enable it globally.
+- `skills/pixinsight-narrowband/` — Mono narrowband (SHO, Foraxx SHO, HOO, dynamic Foraxx HOO + synthetic RGB stars) with `LocalNormalization`, `2x Drizzle -> BXT -> 1.0x IntegerResample`, stretched `StarNet2` unscreen, and `1:1` QA checks.
+- `skills/pixinsight-broadband/` — Broadband OSC, Mono LRGB, and HaLRGB (galaxies, reflection/dark dust/IFN, star clusters) with CFA/2x Drizzle, `BXT Correct-Only -> SPCC -> BXT Sharpen`, `ArcsinhStretch` + GHS, non-linear `LRGBCombination`, and Ha continuum injection.
+
+Copy either folder into your agent's skills directory (for example `~/.agents/skills/`) to enable it globally.
 
 ## Development & Checks
 
