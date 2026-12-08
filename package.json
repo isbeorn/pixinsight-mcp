@@ -1,0 +1,46 @@
+{
+  "name": "pixinsight-mcp",
+  "version": "1.0.0",
+  "description": "Client-agnostic MCP server for interactive and batch PixInsight astrophotography workflows",
+  "type": "module",
+  "main": "build/index.js",
+  "bin": {
+    "pixinsight-mcp": "build/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "start": "node build/index.js",
+    "lint": "eslint --ext .ts src",
+    "format": "prettier --write \"src/**/*.ts\" prettier.config.js",
+    "format:check": "prettier --check \"src/**/*.ts\" prettier.config.js",
+    "setup": "node scripts/setup-watcher.mjs",
+    "ping": "node scripts/ping-watcher.mjs",
+    "smoke": "node scripts/live-smoke-test.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "pixinsight",
+    "mcp",
+    "astrophotography",
+    "model-context-protocol",
+    "pjsr"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@trivago/prettier-plugin-sort-imports": "5.2.2",
+    "@types/node": "^22.0.0",
+    "@typescript-eslint/eslint-plugin": "8.34.0",
+    "@typescript-eslint/parser": "8.34.0",
+    "eslint": "8.57.1",
+    "eslint-config-prettier": "10.1.5",
+    "eslint-plugin-import": "2.31.0",
+    "eslint-plugin-unused-imports": "4.1.4",
+    "prettier": "3.5.3",
+    "typescript": "5.8.3"
+  }
+}

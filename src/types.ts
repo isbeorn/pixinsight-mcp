@@ -1,0 +1,141 @@
+export interface BridgeCommand {
+  id: string;
+  timestamp: string;
+  tool: string;
+  process: string;
+  parameters: Record<string, unknown>;
+  executeMethod?: 'executeGlobal' | 'executeOn';
+  targetView?: string | null;
+}
+
+export interface BridgeResultSuccess {
+  id: string;
+  timestamp: string;
+  status: 'success';
+  process: string;
+  duration_ms: number;
+  outputs: Record<string, unknown>;
+  message?: string;
+}
+
+export interface BridgeResultError {
+  id: string;
+  timestamp: string;
+  status: 'error';
+  process: string;
+  duration_ms: number;
+  error: {
+    message: string;
+    type?: string;
+    stack?: string;
+  };
+}
+
+export interface BridgeResultRunning {
+  id: string;
+  timestamp: string;
+  status: 'running';
+  process: string;
+  duration_ms: number;
+  message?: string;
+}
+
+export type BridgeResult = BridgeResultSuccess | BridgeResultError | BridgeResultRunning;
+
+export type BridgeMode = 'ondemand' | 'watcher';
+
+export interface BridgeConfig {
+  mode: BridgeMode;
+  bridgeDir: string;
+  previewsDir: string;
+  pollIntervalMs: number;
+  defaultTimeoutMs: number;
+  batchTimeoutMs: number;
+  pixinsightPath: string;
+  slot?: number;
+  runnerScriptPath?: string;
+  solverRunnerScriptPath?: string;
+}
+
+export interface OpenImageInfo {
+  id: string;
+  filePath: string | null;
+  width: number;
+  height: number;
+  channels: number;
+  isColor: boolean;
+  bitDepth: number;
+  hasMask: boolean;
+  maskId: string | null;
+}
+
+export interface ChannelStatistics {
+  channel: number;
+  channelName: string;
+  mean: number;
+  median: number;
+  stdDev: number;
+  mad: number;
+  min: number;
+  max: number;
+  clippedLowPct: number;
+  clippedHighPct: number;
+}
+
+export interface PixInsightCapabilities {
+  pixinsightVersion: string;
+  v8Version: string;
+  watcherVersion: string;
+  hasImageSolver: boolean;
+  processes: Record<string, boolean>;
+  recommendedStarWorkflow: 'starnet2' | 'starxterminator' | 'starmask';
+}
+
+export interface ScannedFrame {
+  filePath: string;
+  fileName: string;
+  frameType: 'light' | 'dark' | 'flat' | 'bias' | 'unknown';
+  filter: string;
+  exposureSec: number | null;
+  sensorTempC: number | null;
+  binning: number | null;
+  bayerPattern: string | null;
+  objectName: string | null;
+  width: number | null;
+  height: number | null;
+}
+
+export type DataWorkflow = 'OSC' | 'LRGB' | 'HaLRGB' | 'SHO' | 'HOO';
+export type BatchStopStage = 'stack' | 'linear' | 'stretched';
+export type StarMode = 'auto' | 'starnet2' | 'starxterminator' | 'mask_only';
+
+export interface BatchStageRecord {
+  status: 'pending' | 'completed' | 'skipped' | 'failed';
+  startedAt?: string;
+  completedAt?: string;
+  outputs?: Record<string, unknown>;
+  error?: string;
+}
+
+export interface BatchManifest {
+  jobId: string;
+  targetName: string;
+  workflow: DataWorkflow;
+  createdAt: string;
+  updatedAt: string;
+  outputDir: string;
+  stopAfter: BatchStopStage;
+  starMode: StarMode;
+  capabilities?: PixInsightCapabilities;
+  stages: Record<string, BatchStageRecord>;
+  calibrationMasters: {
+    bias?: string;
+    dark?: string;
+    flats: Record<string, string>;
+  };
+  channelMasters: Record<string, string>;
+  linearFiles: Record<string, string>;
+  finalFiles: Record<string, string>;
+  previews: string[];
+  warnings: string[];
+}

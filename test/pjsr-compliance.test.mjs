@@ -1,0 +1,245 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { BridgeClient } from '../build/bridge/client.js';
+import {
+  pjsrCopyAstrometry,
+  pjsrRequireView,
+  pjsrSafeOpenWindow,
+  pjsrUndoNoSwapExpr,
+} from '../build/pjsr-helpers/builders.js';
+import {
+  execBxt,
+  execColorSaturation,
+  execCrop,
+  execGradientRemoval,
+  execLinearFit,
+  execNxt,
+  execResample,
+} from '../build/tools/processing.js';
+import { execCleanStarColor } from '../build/tools/masks-and-stars.js';
+import { runDrizzleIntegrate, runLocalNormalize } from '../build/tools/preprocessing.js';
+
+function startCapturingWatcher(bridgeDir, capturedScripts) {
+  const cmdDir = join(bridgeDir, 'commands');
+  const resDir = join(bridgeDir, 'results');
+  let stopped = false;
+
+  const timer = setInterval(async () => {
+    if (stopped) {
+      return;
+    }
+
+    try {
+      const files = await readdir(cmdDir);
+
+      for (const file of files) {
+        if (!file.endsWith('.json')) {
+          continue;
+        }
+
+        const full = join(cmdDir, file);
+        const cmd = JSON.parse(await readFile(full, 'utf-8'));
+
+        if (cmd.parameters?.code) {
+          capturedScripts.push(cmd.parameters.code);
+        }
+
+        const res = {
+          id: cmd.id,
+          timestamp: new Date().toISOString(),
+          status: 'success',
+          process: cmd.process,
+          duration_ms: 2,
+          outputs: { consoleOutput: 'OK' },
+        };
+        await writeFile(join(resDir, `${cmd.id}.json`), JSON.stringify(res), 'utf-8');
+        await unlink(full).catch(() => {});
+      }
+    } catch {
+      // Ignore concurrent cleanup.
+    }
+  }, 20);
+
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
+}
+
+test('PJSR helpers enforce V8 null safety, File.exists guards, and UndoFlag enum', () => {
+  const viewSnippet = pjsrRequireView('v', 'M31');
+  assert.ok(viewSnippet.includes('!v || v.isNull'), 'Must guard against V8 null return from View.viewById');
+
+  const openSnippet = pjsrSafeOpenWindow('w', "'D:/Astro/M31.xisf'", "'M31'");
+  assert.ok(openSnippet.includes('File.exists('), 'Must check File.exists before ImageWindow.open under V8');
+
+  const undoExpr = pjsrUndoNoSwapExpr();
+  assert.ok(undoExpr.includes('UndoFlag.NoSwapFile'));
+  assert.ok(!undoExpr.includes('UndoFlag_NoSwapFile'));
+
+  const astroSnippet = pjsrCopyAstrometry('dst', 'src');
+  assert.ok(astroSnippet.includes('regenerateAstrometricSolution'));
+});
+
+test('execBxt and execGradientRemoval emit verified PI 1.9.5+ PJSR properties', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'pi-pjsr-verify-'));
+  const bridge = new BridgeClient({
+    mode: 'watcher',
+    bridgeDir: join(base, 'bridge'),
+    previewsDir: join(base, 'previews'),
+    pollIntervalMs: 20,
+    defaultTimeoutMs: 5000,
+  });
+  await bridge.ensureDirectories();
+
+  const scripts = [];
+  const stop = startCapturingWatcher(join(base, 'bridge'), scripts);
+
+  try {
+    await execBxt(bridge, {
+      viewId: 'M31_RGB',
+      correctOnly: true,
+      sharpenStars: 0.3,
+      sharpenNonstellar: 0.5,
+      adjustStarHalos: -0.1,
+    });
+
+    await execGradientRemoval(bridge, {
+      viewId: 'M31_RGB',
+      method: 'abe',
+      polyDegree: 2,
+      correction: 'subtract',
+    });
+
+    assert.equal(scripts.length, 2);
+
+    const bxtCode = scripts[0];
+    assert.ok(bxtCode.includes('P.correct_only = true'));
+    assert.ok(bxtCode.includes('P.sharpen_stars = 0.3'));
+    assert.ok(bxtCode.includes('P.sharpen_nonstellar = 0.5'));
+    assert.ok(bxtCode.includes('P.auto_nonstellar_psf = true'));
+    assert.ok(!bxtCode.includes('correctOnly'), 'Must match verified PI 1.9.6 snake_case BXT properties');
+
+    const abeCode = scripts[1];
+    assert.ok(abeCode.includes('P.targetCorrection = 1'), 'ABE must use numeric targetCorrection=1 for PI 1.9.x compatibility');
+    assert.ok(abeCode.includes('P.replaceTarget = true'));
+  } finally {
+    stop();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test('narrowband upgrade tools emit verified PI 1.9.6 PJSR properties', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'pi-pjsr-nb-'));
+  const bridge = new BridgeClient({
+    mode: 'watcher',
+    bridgeDir: join(base, 'bridge'),
+    previewsDir: join(base, 'previews'),
+    pollIntervalMs: 20,
+    defaultTimeoutMs: 5000,
+  });
+  await bridge.ensureDirectories();
+
+  const scripts = [];
+  const stop = startCapturingWatcher(join(base, 'bridge'), scripts);
+
+  try {
+    await execResample(bridge, {
+      viewId: 'Ha_2x',
+      method: 'integer_downsample',
+      factor: 2,
+      downsamplingMode: 'Average',
+    });
+
+    await execCrop(bridge, {
+      viewIds: ['Ha_2x', 'OIII_2x'],
+      marginPx: 32,
+    });
+
+    await execLinearFit(bridge, {
+      referenceViewId: 'Ha_1x',
+      targetViewId: 'OIII_1x',
+    });
+
+    await execColorSaturation(bridge, {
+      viewId: 'Helix_SHO',
+      points: [
+        [0, 0],
+        [0.55, 0.35],
+        [1, 0],
+      ],
+    });
+
+    await execNxt(bridge, {
+      viewId: 'Helix_SHO',
+      enableColorSeparation: true,
+      enableFrequencySeparation: true,
+      denoiseColorHighFreq: 0.9,
+      denoiseColorLowFreq: 0.85,
+      denoiseIntensityHighFreq: 0.55,
+      denoiseIntensityLowFreq: 0.25,
+      frequencyScale: 5.0,
+    });
+
+    await execCleanStarColor(bridge, {
+      viewId: 'Helix_stars',
+      scnrAmount: 0.85,
+    });
+
+    const dummyReg = join(base, 'frame1_r.xisf');
+    const dummyXdrz = join(base, 'frame1_r.xdrz');
+    await writeFile(dummyReg, 'xisf', 'utf-8');
+    await writeFile(dummyXdrz, 'xdrz', 'utf-8');
+
+    await runLocalNormalize(bridge, {
+      referenceFile: dummyReg,
+      inputFiles: [dummyReg],
+      outputDir: join(base, 'ln'),
+      scale: 1024,
+    });
+
+    await runDrizzleIntegrate(bridge, {
+      drizzleFiles: [dummyXdrz],
+      masterOutputPath: join(base, 'master_drizzle2x.xisf'),
+      scale: 2.0,
+      dropShrink: 0.9,
+    });
+
+    assert.equal(scripts.length, 8);
+    assert.ok(scripts[0].includes('new IntegerResample'));
+    assert.ok(scripts[0].includes('P.zoomFactor = -2'));
+    assert.ok(scripts[0].includes('IntegerResample.Average'));
+
+    assert.ok(scripts[1].includes('new Crop'));
+    assert.ok(scripts[1].includes('P.leftMargin = -32'));
+    assert.ok(scripts[1].includes('Crop.AbsolutePixels'));
+
+    assert.ok(scripts[2].includes('new LinearFit'));
+    assert.ok(scripts[2].includes('P.referenceViewId = refV.id'));
+
+    assert.ok(scripts[3].includes('new ColorSaturation'));
+    assert.ok(scripts[3].includes('ColorSaturation.AkimaSubsplines'));
+
+    assert.ok(scripts[4].includes('P.enable_color_separation = true'));
+    assert.ok(scripts[4].includes('P.enable_frequency_separation = true'));
+    assert.ok(scripts[4].includes('P.denoise_intensity_low_freq = 0.25'));
+    assert.ok(scripts[4].includes('P.denoise_color_low_freq = 0.85'));
+
+    assert.ok(scripts[5].includes('new Invert'));
+    assert.ok(scripts[5].includes('SCNR.Green'));
+
+    assert.ok(scripts[6].includes('new LocalNormalization'));
+    assert.ok(scripts[6].includes('P.generateNormalizationData = true'));
+
+    assert.ok(scripts[7].includes('new DrizzleIntegration'));
+    assert.ok(scripts[7].includes('P.scale = 2'));
+    assert.ok(scripts[7].includes('P.dropShrink = 0.9'));
+  } finally {
+    stop();
+    await rm(base, { recursive: true, force: true });
+  }
+});

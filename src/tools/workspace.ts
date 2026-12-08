@@ -1,0 +1,328 @@
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+
+import type { BridgeClient } from '../bridge/client.js';
+import { toPjsrPath } from '../bridge/platform.js';
+import {
+  jsStr,
+  pjsrCapabilitiesSnippet,
+  pjsrCopyAstrometry,
+  pjsrCreateWindowFromImage,
+  pjsrRequireView,
+  pjsrUndoNoSwapExpr,
+} from '../pjsr-helpers/builders.js';
+import type { BridgeResultSuccess, PixInsightCapabilities } from '../types.js';
+import { errText, getErrorMessage, okText } from './common.js';
+
+const PING_TIMEOUT_MS = 10_000;
+const MIN_SCRIPT_TIMEOUT_MS = 1000;
+const MAX_SCRIPT_TIMEOUT_MS = 3_600_000;
+
+export function registerWorkspaceTools(server: McpServer, bridge: BridgeClient): void {
+  server.tool(
+    'ping_pixinsight',
+    'Check whether PixInsight is running and responsive over the MCP bridge.',
+    {},
+    async () => {
+      const res = await bridge.ping(PING_TIMEOUT_MS);
+
+      if (!res.alive) {
+        return errText(`PixInsight did not respond: ${res.error ?? 'timeout'}`);
+      }
+
+      const stateText = res.watcherState
+        ? `\nBridge state: ${JSON.stringify(res.watcherState)}`
+        : '';
+
+      return okText(
+        `PixInsight bridge is alive (mode=${res.mode}). Open images: ${res.imageCount ?? 0}.${stateText}`
+      );
+    }
+  );
+
+  server.tool(
+    'get_capabilities',
+    'Detect installed PixInsight version, V8 runtime, ImageSolver library, and available processes (BXT, NXT, StarNet2, SXT, GHS, GradientCorrection, etc.). Run this at the start of a session before planning edits.',
+    {},
+    async () => {
+      try {
+        const { parsed, consoleOutput } = await bridge.executePjsr<PixInsightCapabilities>(
+          pjsrCapabilitiesSnippet(),
+          { useSolverRunner: true }
+        );
+
+        if (!parsed) {
+          return errText(`Failed to parse capability output: ${consoleOutput}`);
+        }
+
+        return okText(JSON.stringify(parsed, null, 2));
+      } catch (err) {
+        return errText(getErrorMessage(err));
+      }
+    }
+  );
+
+  server.tool(
+    'describe_process',
+    'Inspect the real V8 constants and default parameters of any installed PixInsight process (e.g., BlurXTerminator, GeneralizedHyperbolicStretch, ImageIntegration). Use before writing custom run_script code.',
+    {
+      process: z
+        .string()
+        .describe(
+          "Process class name (e.g. 'BlurXTerminator', 'ImageCalibration', 'CurvesTransformation')"
+        ),
+    },
+    async ({ process }) => {
+      const result = await bridge.sendCommand('describe_process', '__internal__', { process });
+
+      if (result.status === 'error') {
+        return errText(result.error.message);
+      }
+
+      const out = (result as BridgeResultSuccess).outputs;
+      const constantsObj = (out.constants ?? {}) as Record<string, number>;
+      const constantsLines = Object.entries(constantsObj).map(
+        ([k, v]) => `${out.process ?? process}.${k} = ${v}`
+      );
+      const text =
+        `# ${out.process ?? process}\n\n` +
+        `## Constants\n${constantsLines.join('\n') || '(none)'}\n\n` +
+        `## Parameters (defaults)\n${String(out.parameters ?? '(unavailable)')}`;
+
+      return okText(text);
+    }
+  );
+
+  server.tool(
+    'list_open_images',
+    'List all currently open image windows in PixInsight with dimensions, color mode, bit depth, and active mask.',
+    {},
+    async () => {
+      try {
+        const images = await bridge.listOpenImages();
+
+        if (images.length === 0) {
+          return okText('No images are currently open in PixInsight.');
+        }
+
+        const lines = images.map(
+          (img) =>
+            `- **${img.id}**: ${img.width}x${img.height}, ${img.channels}ch, ` +
+            `${img.isColor ? 'color' : 'mono'}, ${img.bitDepth}-bit` +
+            (img.hasMask ? `, mask=${img.maskId}` : '') +
+            (img.filePath ? ` (${img.filePath})` : '')
+        );
+
+        return okText(`Open images (${images.length}):\n${lines.join('\n')}`);
+      } catch (err) {
+        return errText(getErrorMessage(err));
+      }
+    }
+  );
+
+  server.tool(
+    'open_image',
+    'Open an image file (XISF, FITS, TIFF, PNG, JPEG) in PixInsight.',
+    {
+      filePath: z.string().describe('Absolute path to the image file'),
+      closeCropMasks: z
+        .boolean()
+        .default(true)
+        .describe('Automatically close extra crop_mask windows stored in XISF files'),
+    },
+    async ({ filePath, closeCropMasks }) => {
+      const result = await bridge.sendCommand('open_image', '__internal__', {
+        filePath: toPjsrPath(filePath),
+        closeCropMasks,
+      });
+
+      if (result.status === 'error') {
+        return errText(result.error.message);
+      }
+
+      const out = (result as BridgeResultSuccess).outputs;
+
+      return okText(
+        `Opened **${out.id}** (${out.width}x${out.height}, ${out.channels}ch, ${out.bitDepth}-bit)`
+      );
+    }
+  );
+
+  server.tool(
+    'save_image',
+    'Save an open PixInsight view to disk (.xisf, .fits, .tiff, .png, .jpg).',
+    {
+      viewId: z.string().describe('View ID of the image to save'),
+      filePath: z.string().describe('Absolute output file path'),
+      overwrite: z.boolean().default(true).describe('Overwrite if the target file already exists'),
+    },
+    async ({ viewId, filePath, overwrite }) => {
+      const result = await bridge.sendCommand('save_image', '__internal__', {
+        viewId,
+        filePath: toPjsrPath(filePath),
+        overwrite,
+      });
+
+      if (result.status === 'error') {
+        return errText(result.error.message);
+      }
+
+      return okText(`Saved **${viewId}** to ${filePath}`);
+    }
+  );
+
+  server.tool(
+    'clone_image',
+    'Clone an open image view into a new window (useful as a rollback checkpoint before destructive operations).',
+    {
+      sourceViewId: z.string().describe('Existing view ID to clone'),
+      cloneViewId: z.string().describe('View ID for the new cloned window'),
+      show: z
+        .boolean()
+        .default(true)
+        .describe('Show the cloned window in the PixInsight workspace'),
+    },
+    async ({ sourceViewId, cloneViewId, show }) => {
+      try {
+        const code = `
+          (function() {
+            ${pjsrRequireView('src', sourceViewId)}
+            var existing = ImageWindow.windowById(${jsStr(cloneViewId)});
+            if (!existing.isNull) {
+              throw new Error('Target clone ID already exists: ' + ${jsStr(cloneViewId)});
+            }
+            var img = src.image;
+            ${pjsrCreateWindowFromImage('w', 'img', jsStr(cloneViewId))}
+            w.mainView.beginProcess(${pjsrUndoNoSwapExpr()});
+            w.mainView.image.assign(img);
+            w.mainView.endProcess();
+            try { w.keywords = src.window.keywords; } catch (e) {}
+            ${pjsrCopyAstrometry('w', 'src.window')}
+            if (${show ? 'true' : 'false'}) w.show();
+            return JSON.stringify({
+              id: w.mainView.id,
+              width: img.width,
+              height: img.height,
+              channels: img.numberOfChannels
+            });
+          })();
+        `;
+        const { parsed } = await bridge.executePjsr<{ id: string }>(code);
+
+        return okText(`Cloned **${sourceViewId}** -> **${parsed?.id ?? cloneViewId}**`);
+      } catch (err) {
+        return errText(getErrorMessage(err));
+      }
+    }
+  );
+
+  server.tool(
+    'restore_clone',
+    'Restore pixels from a saved clone back into a working view (safe rollback).',
+    {
+      targetViewId: z.string().describe('Working view ID to overwrite'),
+      cloneViewId: z.string().describe('Clone view ID to copy pixels from'),
+    },
+    async ({ targetViewId, cloneViewId }) => {
+      try {
+        const code = `
+          (function() {
+            ${pjsrRequireView('dst', targetViewId)}
+            ${pjsrRequireView('src', cloneViewId)}
+            dst.beginProcess();
+            dst.image.assign(src.image);
+            dst.endProcess();
+            return 'Restored ' + dst.id + ' from ' + src.id;
+          })();
+        `;
+        const { consoleOutput } = await bridge.executePjsr(code);
+
+        return okText(consoleOutput);
+      } catch (err) {
+        return errText(getErrorMessage(err));
+      }
+    }
+  );
+
+  server.tool(
+    'close_image',
+    'Safely close an open image window (detaches masks, purges undo history, drains UI events).',
+    {
+      viewId: z.string().describe('View ID of the window to close'),
+    },
+    async ({ viewId }) => {
+      try {
+        const msg = await bridge.safeCloseView(viewId);
+
+        return okText(msg);
+      } catch (err) {
+        return errText(getErrorMessage(err));
+      }
+    }
+  );
+
+  server.tool(
+    'purge_undo',
+    'Purge PixInsight undo history to reclaim swap disk space and RAM without altering image pixels.',
+    {
+      viewId: z
+        .string()
+        .optional()
+        .describe('Specific view ID to purge; omit to purge all open windows'),
+    },
+    async ({ viewId }) => {
+      try {
+        const code = viewId
+          ? `
+            (function() {
+              var w = ImageWindow.windowById(${jsStr(viewId)});
+              if (w.isNull) throw new Error('Window not found: ' + ${jsStr(viewId)});
+              w.purge();
+              CoreApplication.processEvents();
+              return 'Purged undo history for ' + w.mainView.id;
+            })();
+          `
+          : `
+            (function() {
+              var ws = ImageWindow.windows;
+              var n = 0;
+              for (var i = 0; i < ws.length; ++i) {
+                try { ws[i].purge(); n++; } catch (e) {}
+              }
+              CoreApplication.processEvents();
+              return 'Purged undo history on ' + n + ' open window(s).';
+            })();
+          `;
+        const { consoleOutput } = await bridge.executePjsr(code);
+
+        return okText(consoleOutput);
+      } catch (err) {
+        return errText(getErrorMessage(err));
+      }
+    }
+  );
+
+  server.tool(
+    'run_script',
+    'Execute custom PJSR JavaScript inside PixInsight V8 runtime (escape hatch for processes without dedicated tools). Call describe_process first to verify real process property names.',
+    {
+      code: z.string().describe('PJSR JavaScript code to evaluate in PixInsight'),
+      timeoutMs: z
+        .number()
+        .int()
+        .min(MIN_SCRIPT_TIMEOUT_MS)
+        .max(MAX_SCRIPT_TIMEOUT_MS)
+        .optional()
+        .describe('Optional timeout in milliseconds (default 300000)'),
+    },
+    async ({ code, timeoutMs }) => {
+      try {
+        const { consoleOutput } = await bridge.executePjsr(code, timeoutMs);
+
+        return okText(consoleOutput || 'Script executed.');
+      } catch (err) {
+        return errText(getErrorMessage(err));
+      }
+    }
+  );
+}
