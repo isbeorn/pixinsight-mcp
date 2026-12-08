@@ -57,6 +57,7 @@ test("MCP stdio server lists expected tools, prompts, and runs dry-run batch pla
       "measure_subframes",
       "local_normalize",
       "align_and_integrate",
+      "align_masters",
       "drizzle_integrate",
       "remove_gradient",
       "plate_solve",

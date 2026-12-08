@@ -68,8 +68,8 @@ Works identically in:
 
 - **Workspace & Introspection:** `ping_pixinsight`, `get_capabilities`, `describe_process`, `list_open_images`, `open_image`, `save_image`, `clone_image`, `restore_clone`, `close_image`, `purge_undo`, `run_script`
 - **Inspection:** `get_image_statistics`, `export_preview` (disk + inline MCP image), `inspect_fits_headers`
-- **Pre-Processing (From Scratch):** `scan_raw_dataset`, `integrate_calibration_master`, `calibrate_frames`, `cosmetic_correction`, `debayer_frames`, `measure_subframes`, `local_normalize`, `align_and_integrate`, `drizzle_integrate`
-- **Post-Processing:** `remove_gradient` (GC/MGC/ABE/starless DBE), `plate_solve`, `color_calibrate`, `run_bxt`, `run_nxt` (with NXT v3 color/frequency separation), `resample_image` (`IntegerResample` / `Resample`), `crop_image`, `linear_fit`, `color_saturation`, `stretch_image`, `apply_curves`, `remove_green_cast`, `combine_channels` (RGB/LRGB/HaRGB/SHO/Foraxx/HOO/`synthetic_luminance`), `enhance_detail`, `run_pixelmath`
+- **Pre-Processing (From Scratch):** `scan_raw_dataset`, `integrate_calibration_master`, `calibrate_frames`, `cosmetic_correction`, `debayer_frames`, `measure_subframes`, `local_normalize`, `align_and_integrate`, `align_masters`, `drizzle_integrate`
+- **Post-Processing:** `remove_gradient` (GC/MGC/ABE/starless DBE), `plate_solve`, `color_calibrate`, `run_bxt`, `run_nxt` (with NXT v3 color/frequency separation), `resample_image` (`IntegerResample` / `Resample`), `crop_image`, `linear_fit`, `color_saturation`, `stretch_image`, `apply_curves`, `remove_green_cast`, `combine_channels` (RGB/LRGB/HaRGB/SHO/Foraxx/HOO/`hoo_foraxx`/`hoo_stars`/`synthetic_luminance`), `enhance_detail`, `run_pixelmath`
 - **Masks & Stars:** `create_mask`, `set_mask`, `extract_stars` (auto `StarNet2` / `StarXTerminator` / native `StarMask`), `clean_star_color`, `blend_stars`
 - **Batch Pipeline:** `plan_batch_pipeline`, `run_batch_pipeline`, `get_batch_status`
 - **MCP Prompts:** `pixinsight_assist`, `pixinsight_batch`

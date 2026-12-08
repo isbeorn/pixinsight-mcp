@@ -21,7 +21,11 @@ import {
   execResample,
 } from '../build/tools/processing.js';
 import { execCleanStarColor } from '../build/tools/masks-and-stars.js';
-import { runDrizzleIntegrate, runLocalNormalize } from '../build/tools/preprocessing.js';
+import {
+  runAlignMasters,
+  runDrizzleIntegrate,
+  runLocalNormalize,
+} from '../build/tools/preprocessing.js';
 
 function startCapturingWatcher(bridgeDir, capturedScripts) {
   const cmdDir = join(bridgeDir, 'commands');
@@ -216,7 +220,14 @@ test('narrowband upgrade tools emit verified PI 1.9.6 PJSR properties', async ()
       dropShrink: 0.9,
     });
 
-    assert.equal(scripts.length, 9);
+    await runAlignMasters(bridge, {
+      referenceFile: dummyReg,
+      targetFiles: [dummyReg],
+      outputDir: join(base, 'aligned_masters'),
+      distortionCorrection: true,
+    });
+
+    assert.equal(scripts.length, 10);
     assert.ok(scripts[0].includes('new IntegerResample'));
     assert.ok(scripts[0].includes('P.zoomFactor = -2'));
     assert.ok(scripts[0].includes('IntegerResample.Average'));
@@ -250,6 +261,10 @@ test('narrowband upgrade tools emit verified PI 1.9.6 PJSR properties', async ()
     assert.ok(scripts[8].includes('new DrizzleIntegration'));
     assert.ok(scripts[8].includes('P.scale = 2'));
     assert.ok(scripts[8].includes('P.dropShrink = 0.9'));
+
+    assert.ok(scripts[9].includes('new StarAlignment'));
+    assert.ok(scripts[9].includes('P.distortionCorrection = true'));
+    assert.ok(scripts[9].includes('P.referenceIsFile = true'));
   } finally {
     stop();
     await rm(base, { recursive: true, force: true });

@@ -1343,16 +1343,26 @@ export function registerProcessingTools(server: McpServer, bridge: BridgeClient)
 
   server.tool(
     'combine_channels',
-    'Combine mono or color channels for RGB, LRGB, HaRGB, SHO (Hubble or Foraxx), HOO, or weighted synthetic_luminance workflows.',
+    'Combine mono or color channels for RGB, LRGB, HaRGB, SHO (Hubble or Foraxx), HOO, dynamic hoo_foraxx (synthetic third channel), flux-matched hoo_stars (synthetic RGB stars), or weighted synthetic_luminance workflows.',
     {
       mode: z
-        .enum(['rgb', 'lrgb', 'hargb', 'sho', 'sho_foraxx', 'hoo', 'synthetic_luminance'])
+        .enum([
+          'rgb',
+          'lrgb',
+          'hargb',
+          'sho',
+          'sho_foraxx',
+          'hoo',
+          'hoo_foraxx',
+          'hoo_stars',
+          'synthetic_luminance',
+        ])
         .describe('Channel combination workflow'),
       outputViewId: z
         .string()
         .optional()
         .describe(
-          'New view ID for RGB/SHO/HOO/synthetic_luminance creation (lrgb and hargb modify rgbViewId unless outputViewId is set)'
+          'New view ID for RGB/SHO/HOO/hoo_foraxx/hoo_stars/synthetic_luminance creation (lrgb and hargb modify rgbViewId unless outputViewId is set)'
         ),
       rViewId: z.string().optional().describe('Red channel view ID (for rgb)'),
       gViewId: z.string().optional().describe('Green channel view ID (for rgb)'),
@@ -1562,6 +1572,68 @@ export function registerProcessingTools(server: McpServer, bridge: BridgeClient)
               var ok = P.executeOn(${anchorVar});
               if (ok === false) throw new Error('Synthetic luminance combine failed.');
               return 'Created synthetic luminance -> ' + ${jsStr(outId)} + ' (' + ${jsStr(expr)} + ')';
+            })();
+          `;
+        } else if (params.mode === 'hoo_foraxx') {
+          if (!params.haViewId || !params.oViewId) {
+            return errText("haViewId and oViewId are required for mode='hoo_foraxx'.");
+          }
+
+          const outId = params.outputViewId || 'HOO_Foraxx';
+          const h = params.haViewId;
+          const o = params.oViewId;
+          const gExpr = `0.60 * (((${o} * ${h})^~(${o} * ${h})) * ${h} + ~((${o} * ${h})^~(${o} * ${h})) * ${o}) + 0.40 * (0.28 * ${h} + 0.72 * ${o})`;
+          const bExpr = `min(1, 0.92 * ${o} + 0.08 * ${h})`;
+
+          code = `
+            (function() {
+              ${pjsrRequireView('hV', h)}
+              ${pjsrRequireView('oV', o)}
+              var P = new PixelMath;
+              P.useSingleExpression = false;
+              P.expression = ${jsStr(h)};
+              P.expression1 = ${jsStr(gExpr)};
+              P.expression2 = ${jsStr(bExpr)};
+              P.createNewImage = true;
+              P.newImageId = ${jsStr(outId)};
+              P.newImageColorSpace = PixelMath.RGB;
+              var ok = P.executeOn(hV);
+              if (ok === false) throw new Error('HOO Foraxx combine failed.');
+              return 'Combined hoo_foraxx (dynamic synthetic third channel) -> ' + ${jsStr(outId)};
+            })();
+          `;
+        } else if (params.mode === 'hoo_stars') {
+          if (!params.haViewId || !params.oViewId) {
+            return errText("haViewId and oViewId are required for mode='hoo_stars'.");
+          }
+
+          const outId = params.outputViewId || 'HOO_RGB_Stars';
+          const h = params.haViewId;
+          const o = params.oViewId;
+
+          code = `
+            (function() {
+              ${pjsrRequireView('hV', h)}
+              ${pjsrRequireView('oV', o)}
+              var hMean = hV.image.mean();
+              var hStd = hV.image.stdDev();
+              var oMean = oV.image.mean();
+              var oStd = oV.image.stdDev();
+              var stdRatio = oStd > 1e-6 ? (hStd / oStd) : 1.0;
+              var meanRatio = oMean > 1e-6 ? (hMean / oMean) : 1.0;
+              var gain = Math.max(0.4, Math.min(1.5, 0.5 * stdRatio + 0.5 * meanRatio));
+              var gStr = gain.toFixed(4);
+              var P = new PixelMath;
+              P.useSingleExpression = false;
+              P.expression = ${jsStr(h)};
+              P.expression1 = 'min(1, 0.52 * ' + hV.id + ' + 0.48 * min(1, ' + gStr + ' * ' + oV.id + '))';
+              P.expression2 = 'min(1, ' + gStr + ' * ' + oV.id + ')';
+              P.createNewImage = true;
+              P.newImageId = ${jsStr(outId)};
+              P.newImageColorSpace = PixelMath.RGB;
+              var ok = P.executeOn(hV);
+              if (ok === false) throw new Error('HOO synthetic RGB stars combine failed.');
+              return 'Synthesized flux-matched RGB stars -> ' + ${jsStr(outId)} + ' (o3Gain=' + gStr + ')';
             })();
           `;
         } else {

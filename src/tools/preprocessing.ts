@@ -512,6 +512,83 @@ export async function runLocalNormalize(
   return { outputDir: params.outputDir, xnmlFiles };
 }
 
+export async function runAlignMasters(
+  bridge: BridgeClient,
+  params: {
+    referenceFile: string;
+    targetFiles: string[];
+    outputDir: string;
+    distortionCorrection?: boolean;
+  }
+): Promise<{
+  referenceFile: string;
+  outputDir: string;
+  results: {
+    outputImage: string;
+    inliers: number;
+    rmsError: number;
+    shiftX: number;
+    shiftY: number;
+  }[];
+}> {
+  if (params.targetFiles.length === 0) {
+    throw new Error('targetFiles must contain at least one master image path.');
+  }
+
+  await mkdir(params.outputDir, { recursive: true });
+
+  const code = `
+    (function() {
+      var files = ${jsPathArray(params.targetFiles)};
+      var P = new StarAlignment;
+      P.referenceImage = ${jsPath(params.referenceFile)};
+      P.referenceIsFile = true;
+      P.targets = files.map(function(f) { return [true, true, f]; });
+      P.outputDirectory = ${jsPath(params.outputDir)};
+      P.outputExtension = '.xisf';
+      P.outputPrefix = '';
+      P.outputPostfix = '_r';
+      P.overwriteExistingFiles = true;
+      P.distortionCorrection = ${params.distortionCorrection !== false ? 'true' : 'false'};
+      P.inheritAstrometricSolution = true;
+      P.generateDrizzleData = false;
+      P.onError = StarAlignment.Abort;
+      var ok = P.executeGlobal();
+      if (ok === false) throw new Error('StarAlignment master registration failed.');
+      var out = [];
+      if (P.outputData && P.outputData.length) {
+        for (var i = 0; i < P.outputData.length; ++i) {
+          var row = P.outputData[i];
+          out.push({
+            outputImage: row[0],
+            inliers: row[3],
+            rmsError: row[7],
+            shiftX: row[13],
+            shiftY: row[16]
+          });
+        }
+      }
+      return JSON.stringify(out);
+    })();
+  `;
+
+  const { parsed } = await bridge.executePjsr<
+    {
+      outputImage: string;
+      inliers: number;
+      rmsError: number;
+      shiftX: number;
+      shiftY: number;
+    }[]
+  >(code, bridge.getConfig().batchTimeoutMs);
+
+  return {
+    referenceFile: params.referenceFile,
+    outputDir: params.outputDir,
+    results: Array.isArray(parsed) ? parsed : [],
+  };
+}
+
 export async function runDrizzleIntegrate(
   bridge: BridgeClient,
   params: {
@@ -1216,6 +1293,37 @@ export function registerPreprocessingTools(server: McpServer, bridge: BridgeClie
           `DrizzleIntegration (${scale}x, dropShrink=${dropShrink}, LN=${res.usedLocalNormalization}) ` +
             `stacked ${res.drizzleCount} file(s) -> ${res.masterOutputPath}`
         );
+      } catch (err) {
+        return errText(getErrorMessage(err));
+      }
+    }
+  );
+
+  server.tool(
+    'align_masters',
+    'Register pre-integrated master files (e.g., OIII and SII masters) onto a reference master (e.g., Ha) using StarAlignment with surface-spline distortion correction and report exact shift/RMS error.',
+    {
+      referenceFile: z.string().describe('Absolute path to the reference master (.xisf/.fits)'),
+      targetFiles: z
+        .array(z.string())
+        .min(1)
+        .describe('One or more target master file paths to align to referenceFile'),
+      outputDir: z.string().describe('Output directory for registered (*_r.xisf) masters'),
+      distortionCorrection: z
+        .boolean()
+        .default(true)
+        .describe('Enable 2D surface-spline distortion correction (default true)'),
+    },
+    async ({ referenceFile, targetFiles, outputDir, distortionCorrection }) => {
+      try {
+        const res = await runAlignMasters(bridge, {
+          referenceFile,
+          targetFiles,
+          outputDir,
+          distortionCorrection,
+        });
+
+        return okText(JSON.stringify(res, null, 2));
       } catch (err) {
         return errText(getErrorMessage(err));
       }

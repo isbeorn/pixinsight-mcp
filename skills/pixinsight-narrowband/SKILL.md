@@ -45,15 +45,14 @@ Follow exact thresholds and parameters in [reference/preprocessing-drizzle.md](r
 3. Grade lights per filter with `measure_subframes`; reject worst FWHM/eccentricity outliers and select the sharpest `Ha` frame as the global alignment reference.
 4. Run `align_and_integrate` (`generateDrizzleData: true`, `useLocalNormalization: true`, `rejection: "ESD"`, `distortionCorrection: true`) and `drizzle_integrate` (`scale: 2.0`, `dropShrink: 0.90`) per channel.
 
-### Phase 3: 2x Linear Prep, BXT & 1.0x Downsample
+### Phase 3: 2x Linear Prep, BXT, 1.0x Downsample & Master Alignment
 
 1. Open all `2x` drizzled masters (`Ha`, `OIII`, `SII`).
 2. Run synchronized `crop_image` across all channels to trim dithering edges.
-3. Run `remove_gradient` (`method: "gc"`) on each channel.
-4. Run two-pass linear `run_bxt` on each `2x` master:
-   - Pass 1: `correctOnly: true` (fixes optical aberrations).
-   - Pass 2: `correctOnly: false`, `sharpenStars: 0.25`, `sharpenNonstellar: 0.45`, `adjustStarHalos: -0.15`.
+3. Run `remove_gradient` (`method: "gc"` for isolated nebulae, or degree-1 `method: "abe"` when emission spans 80–100% of the frame) on each channel.
+4. Run two-pass linear `run_bxt` on each `2x` master (`correctOnly: true`, then `correctOnly: false`, `sharpenStars: 0.25-0.28`, `sharpenNonstellar: 0.40-0.45`, `adjustStarHalos: -0.10 to -0.15`).
 5. Downsample each master to exact `1.0x` with `resample_image` (`method: "integer_downsample"`, `factor: 2`, `downsamplingMode: "Average"`). Save the `1.0x` linear masters as a checkpoint.
+6. **Pre-integrated master check:** If starting from pre-integrated stacks rather than raw subframes aligned to a shared reference, run `align_masters` (`OIII`/`SII` onto `Ha` with `distortionCorrection: true`) and apply a synchronized `crop_image` to trim registration borders before Phase 4. Never assume pre-integrated masters share the same pixel grid.
 
 ### Phase 4: SNR-Aware Linear NXT, Initial Stretch & StarNet2 Unscreen
 
@@ -61,22 +60,22 @@ Follow exact thresholds and parameters in [reference/preprocessing-drizzle.md](r
 2. Apply a gentle initial `stretch_image` (`method: "ghs"`) on each stars-included master to bring background medians to `~0.10` with natural, full-size Gaussian star profiles.
 3. Run `extract_stars` (`mode: "starnet2"`, **`linearData: false`** so `unscreen: true`) on each stretched master. Avoid `linearData: true` with `StarNet2`, which leaves star halos and diffraction spikes in the starless image.
 4. Run smooth starless `remove_gradient` (`method: "dbe"`, `dbeSmoothing: 0.85`, perimeter/corner samples outside the nebula halo) on each starless channel if any localized corner gradient remains.
-5. Combine the already-stretched unscreened star layers (`Ha` + `OIII` HOO-style blend or `SHO` if `SII` is clean) into `Stars_Clean` for Phase 7.
+5. Combine the already-stretched unscreened star layers using `combine_channels` (`mode: "hoo_stars"` for flux-matched synthetic RGB stars from `Ha` + `OIII`, or `mode: "sho"` when `SII` is clean) into `Stars_Clean` for Phase 7.
 
 ### Phase 5: Starless Stretch, Palette & Green-Cast Color Balance
 
 Follow [reference/ghs-and-palettes.md](reference/ghs-and-palettes.md):
 
-1. Apply secondary starless-only `stretch_image` (`method: "ghs"`) passes (`ghsHP: 0.75-0.82` on bright cores) to lift faint outer shells while keeping low-SNR `SII` restrained.
-2. Combine into `sho_foraxx` (default dynamic Hubble), `sho` (classic Hubble), or `hoo`, optionally fold `synthetic_luminance` via `mode: "lrgb"`, and run one final smooth starless `remove_gradient` (`method: "dbe"`, `dbeSmoothing: 0.88`) if corners differ by `> 0.005`.
+1. Apply secondary starless-only `stretch_image` (`method: "ghs"`) passes (`ghsHP: 0.75-0.88`) to lift faint outer shells while keeping low-SNR channels smooth and restrained.
+2. Combine into `sho_foraxx` (3-channel Hubble), `hoo_foraxx` (2-channel `Ha`+`OIII` with dynamic synthetic third channel), `sho`, or `hoo`; optionally fold `synthetic_luminance` via `mode: "lrgb"`, and run smooth starless `remove_gradient` (`method: "dbe"`, `dbeSmoothing: 0.88`) if isolated-target corners differ by `> 0.005`.
 3. Remove excess green cast with `remove_green_cast` (`amount: 0.60-0.65`, `average_neutral`).
 4. Build a strict **background-zeroed** `RangeSelection` nebula mask (`lowLimit: 0.135`, `fuzziness: 0.035` on a `0.095` sky so sky is `0.000` while faint outer shells stay inside the mask), attach it, and refine color with `apply_curves` (`green`, `red`, `blue`, `hue`) + `color_saturation`. Remove mask before running light `clean_star_color` (`0.20`) if any magenta tint appears.
 
-### Phase 6: Core HDR Compression, Sky Desaturation & NXT v3
+### Phase 6: Core HDR / Silky Depth, Sky Desaturation & NXT v3
 
-1. Build a tight **bright-core** `RangeSelection` mask (`lowLimit: 0.36`, `fuzziness: 0.22`, `blurSigma: 20`) to compress glaring cores without touching outer shells: run `enhance_detail` (`method: "hdrmt"`, `numberOfLayers: 5`, blended `65%` with clone) and core `enhance_detail` (`method: "lhe"`, `radius: 48`, `amount: 0.22`).
-2. Switch to the full nebula mask for broad `LHE` (`radius: 144`, `amount: 0.20`), then invert the mask (dark sky only) and reduce sky saturation gently (`apply_curves`, `channel: "saturation"`).
-3. Remove mask, balance core vs. outer halo with an **RGB (`K`)** curve (`apply_curves`, `channel: "rgb"`—never use RGB values on CIE `L*`, which lifts sky gray!), and run 2-iteration NXT v3 (`denoiseColor: 0.95`, `denoiseIntensityLowFreq: 0.25`, `frequencyScale: 8.0`).
+1. **Avoid "crunchy" over-processing:** Reserve tight-core `HDRMT` (`lowLimit: 0.36`, `5` layers, `65%` blend) and fine `LHE` (`r=48`) for extreme-dynamic-range planetary nebulae (e.g. Helix). For diffuse emission nebulae (e.g. Propeller, Cygnus clouds), skip `HDRMT` and fine `LHE` and use only one gentle broad `LHE` (`radius: 220`, `contrastLimit: 1.35`, `amount: 0.12`).
+2. Invert the nebula mask (dark sky / dust cavities only) and reduce shadow chroma gently (`apply_curves`, `channel: "saturation"`).
+3. Remove mask, balance tones with an **RGB (`K`)** curve (`apply_curves`, `channel: "rgb"`—never use RGB values on CIE `L*`, which lifts sky gray!), and run 2-iteration NXT v3 (`denoiseColor: 0.95`, `denoiseIntensityHighFreq: 0.50-0.78`, `denoiseIntensityLowFreq: 0.25-0.32`, `detail: 0.08` for silky diffuse gas or `0.20` for fine planetary knots).
 
 ### Phase 7: Star Cleanup, Reblend & 1:1 QA
 

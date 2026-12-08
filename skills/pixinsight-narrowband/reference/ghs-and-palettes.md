@@ -14,7 +14,8 @@ This reference defines the starless stretching, channel combination, selective c
    - Why stretched unscreen instead of `linearData: true`: `StarNet2` is trained on stretched data. Running it in linear subtraction mode leaves outer star halos and Newtonian diffraction spikes inside the starless nebula image and leaves truncated tiny star cores. Stretched `unscreen: true` pairs mathematically with `blend_stars(mode: "screen" | "protected_screen")`.
 4. **Starless DBE for Stubborn Corner Gradients:** Automated `GradientCorrection` and degree-1 `ABE` often leave localized non-linear corner glows (such as low-altitude OIII skyglow). Run `remove_gradient` (`method: "dbe"`, `dbeSmoothing: 0.85`, `dbeExcludeCenter: true`) on each freshly starless channel (and once more at `dbeSmoothing: 0.88` after RGB combine if corner medians still differ by `> 0.005`). Starless DBE eliminates corner ramps cleanly without star-halo distortion or eating outer nebula shells.
 5. Combine the already-stretched star layers into one clean RGB stars view:
-   - Prefer an HOO-style natural star blend (`R = Ha_stars`, `G = 0.45*Ha_stars + 0.55*OIII_stars`, `B = OIII_stars` via `run_pixelmath`) when `SII` stars are noisy, or `combine_channels(mode: "sho")` when all three channels have high SNR.
+   - For bi-color `Ha` + `OIII` (or when `SII` stars are noisy), call `combine_channels` (`mode: "hoo_stars"`), which flux-matches `OIII` stars to `Ha` stars using `mean` and `stdDev` and synthesizes the green spectral midpoint (`0.52*Ha + 0.48*OIII_matched`) for natural blue-white / white / golden-orange RGB stars.
+   - Follow with light `remove_green_cast(0.25)` + `clean_star_color(scnrAmount: 0.50, saturationBoost: 0.22)`.
 
 ## 2. Secondary Starless GHS Stretching
 
@@ -29,8 +30,9 @@ Now that stars are safely removed, apply `1-2` additional `stretch_image` (`meth
 | Palette | `combine_channels` Mode | Character & Best Use |
 |---|---|---|
 | **Foraxx SHO** | `sho_foraxx` | Dynamic gold/amber outer shells + electric cyan/teal inner OIII without overwhelming green cast. Ideal default for planetary nebulae and balanced SHO targets. |
+| **Dynamic Foraxx HOO (Synthetic 3rd Channel)** | `hoo_foraxx` | Builds a dynamic synthetic green third channel from `Ha` + `OIII` (`0.60*ForaxxG + 0.40*(0.28*Ha + 0.72*OIII)`), producing copper-crimson Ha clouds, champagne-gold overlap regions, and deep sapphire OIII without flat red/cyan banding. |
 | **Classic Hubble SHO** | `sho` | Direct `R=SII, G=Ha, B=OIII`. Follow with `remove_green_cast` (`amount: 0.65-0.85`) and `color_saturation` / `CurvesTransformation` (`a`, `b`, `H`) for gold-and-blue Hubble styling. |
-| **Bi-Color HOO** | `hoo` | Natural crimson/red Ha with teal/blue OIII. Ideal when SII signal is weak or absent. |
+| **Bi-Color HOO** | `hoo` | Static crimson/red Ha with teal/blue OIII. |
 
 ### Optional Synthetic Luminance (`L_synth`)
 
@@ -87,9 +89,9 @@ Pair with gentle S-curve contrast (`apply_curves`, `channel: "rgb"`) and CIE `a`
 3. **Background Chroma Cleanup:** Invert the nebula mask (`set_mask`, `action: "invert"`, selecting only dark sky) and apply `apply_curves` (`channel: "saturation"`, e.g. `[[0,0],[0.5,0.16],[1,0.32]]`), then remove the mask.
 4. **RGB (`K`) Dynamic-Range Curve:** Apply `apply_curves` on **`channel: "rgb"`** (`[[0,0],[0.095,0.085],[0.18,0.215],[0.34,0.385],[0.60,0.595],[0.82,0.765],[1,0.90]]`) to anchor the dark sky, lift the faint outer halo, and roll off bright core highlights. **Important:** Do not enter RGB sky coordinates on `channel: "lightness"` (CIE `L*` is perceptually gamma-encoded—RGB `0.11` sits near `L* = 0.40`, so an RGB-shaped curve on `L*` lifts the sky to bright gray).
 5. **NXT v3 Nonlinear Polish (`run_nxt`):**
-   - `enableColorSeparation: true`, `enableFrequencySeparation: true`, `frequencyScale: 8.0`, `detail: 0.22`, `iterations: 2`.
+   - `enableColorSeparation: true`, `enableFrequencySeparation: true`, `iterations: 2`.
    - `denoiseColorHighFreq: 0.95`, `denoiseColorLowFreq: 0.95` (eliminates remaining chroma mottle).
-   - `denoiseIntensityHighFreq: 0.50`, `denoiseIntensityLowFreq: 0.25` (smooths grain while keeping faint outer halo wisps intact).
+   - **Anti-crunch tuning:** For **silky diffuse emission nebulae**, set `detail: 0.08`, `frequencyScale: 6.0`, `denoiseIntensityHighFreq: 0.75-0.80`, `denoiseIntensityLowFreq: 0.30` (smooths gritty micro-texture into weightless gas). For **high-contrast planetary knots**, use `detail: 0.20`, `frequencyScale: 8.0`, `denoiseIntensityHighFreq: 0.50`, `denoiseIntensityLowFreq: 0.25`.
 
 ## 6. Star Cleanup, Protected Reblend & 1:1 QA
 

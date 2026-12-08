@@ -18,20 +18,21 @@ Use these target-class adjustments alongside the core workflow in [../SKILL.md](
   - Use a tight bright-core mask (`lowLimit: 0.36`, `blurSigma: 20`) for `HDRMT` (`5` layers, blended `65%`) + core `LHE` (`radius: 48`, `amount: 0.22`) to resolve radial cometary knots and pull down core glare, plus broad nebula `LHE` (`radius: 144`, `amount: 0.20`) and an RGB (`K`) dynamic-range curve to elevate the faint outer halo.
   - NXT v3: `denoiseColorHighFreq/LowFreq: 0.95`, `denoiseIntensityLowFreq: 0.25`, `frequencyScale: 8.0`, `iterations: 2` to keep the dark sky blotch-free and outer halo rings smooth.
 
-## 2. Bright Emission Nebulae & Ionization Fronts (e.g., Rosette, Soul, Lagoon, Orion, Pillars)
+## 2. Bright & Diffuse Emission Nebulae (e.g., Propeller DWB 111, Rosette, Soul, Lagoon, Cygnus Wall)
 
-- **Key Challenge:** Nebulosity often spans 70-100% of the frame, making gradient removal prone to subtracting real signal, and Ha can overpower SII and OIII by 5-10x.
-- **Pre-Processing:**
+- **Key Challenge:** Nebulosity often spans 70-100% of the frame, making aggressive gradient removal prone to subtracting real signal, and stacking `BXT` + `HDRMT` + multi-scale `LHE` + steep S-curves easily makes diffuse gas look gritty and "crunchy".
+- **Pre-Processing & Alignment:**
   - `useLocalNormalization: true` with larger scale (`1024-2048`) to preserve large dust clouds.
+  - When starting from pre-integrated masters (e.g., `DRZ_Ha` + `DRZ_OIII`), always run `align_masters` (`OIII`/`SII` onto `Ha` with `distortionCorrection: true`) and crop registration edges symmetrically before `StarNet2`.
 - **Linear Prep:**
-  - `GradientCorrection`: increase `scale` to `7-8` and `smoothness: 0.5`, or inspect `discardModel: false` to ensure true nebula is not inside the subtracted model.
-  - Consider `linear_fit` (fitting `Ha` and `SII` to `OIII`, or matching stretched medians carefully) before Classic SHO combination.
+  - Use degree-1 `ABE` (`method: "abe"`, `polyDegree: 1`) when emission fills the entire frame so real Cygnus/Ha clouds are never subtracted.
+  - Apply SNR-aware linear `NXT` with low `detail` (`Ha: 0.50, detail: 0.08`; `OIII: 0.70, detail: 0.05`) before stretching so faint OIII stays velvety smooth.
 - **Stretching & Palette:**
-  - Both Classic SHO (with `SCNR 0.75-0.85` + `color_saturation`) and Foraxx SHO excel.
-  - `synthetic_luminance` (`haWeight: 0.75`, `oWeight: 0.15`, `sWeight: 0.10`) preserves razor-sharp Ha dust pillars.
-- **Detail & Denoise:**
-  - Masked `HDRMT` (`6-7` layers) on bright ionized cores (e.g., Lagoon hourglass, Cygnus Wall).
-  - `LHE` at `radius: 160` (`amount: 0.25`) + `radius: 40` (`amount: 0.20`).
+  - For 3-channel data, Classic SHO or `sho_foraxx` excel. For 2-channel `Ha`+`OIII` data (e.g. Propeller Nebula), use `hoo_foraxx` (dynamic synthetic third channel) + `synthetic_luminance` (`0.78 Ha + 0.22 OIII`) + `hoo_stars` (flux-matched synthetic RGB stars).
+- **Detail & Anti-Crunch Restraint:**
+  - **Skip `HDRMT` and fine-scale `LHE` (`r=28-48`)** on diffuse gaseous nebulae unless a core genuinely clips (e.g., Lagoon hourglass or M42 Trapezium).
+  - Use **one** gentle large-scale `LHE` (`radius: 220`, `contrastLimit: 1.35`, `amount: 0.12`) + a soft RGB curve (no steep shadow crush).
+  - Finish with 2-iteration NXT v3 (`detail: 0.08`, `denoiseIntensityHighFreq: 0.78`, `denoiseIntensityLowFreq: 0.32`, `denoiseColorHighFreq/LowFreq: 0.95`, `frequencyScale: 6.0`) for silky, weightless cosmic gas.
 
 ## 3. Faint Supernova Remnants & Tidal Shells (e.g., Veil, Spaghetti Sh2-240, Squid Ou4)
 
