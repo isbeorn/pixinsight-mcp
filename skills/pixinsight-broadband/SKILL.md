@@ -14,6 +14,7 @@ Process broadband **OSC**, **Mono LRGB**, and **HaLRGB** data in PixInsight 1.9.
 - **Clone before mutating:** Call `clone_image` before destructive steps (`run_bxt`, `color_calibrate`, `stretch_image`, `enhance_detail`, `run_nxt`, `apply_curves`). Roll back with `restore_clone` if artifacts appear.
 - **Keep SPCC ordering strict:** Always run `run_bxt(correctOnly: true)` **before** `plate_solve` and `color_calibrate(method: "spcc")`, and run full deconvolution `run_bxt(correctOnly: false)` **after** SPCC while still linear.
 - **Gate every milestone:** Check `get_image_statistics` (target sky `0.08-0.12`, zero highlight clipping) and inspect `export_preview` across **full frame** plus `1:1` crops of **target core**, **bright stars**, and **dark sky / corners**.
+- **Write a replayable history sidecar (HARD REQUIREMENT):** Every completed run MUST write a human-replayable sidecar file (`<output_stem>.history.md`, alongside the final `.xisf`/`.jpg`) recording the complete ordered tool and PixInsight process history with all exact parameters. Do not consider a run complete until this sidecar exists and matches the final image.
 
 ## Workflow Checklist
 
@@ -25,7 +26,7 @@ Broadband Progress:
 - [ ] Phase 4: SNR-aware linear NXT, color-preserving initial stretch & StarNet2 unscreen
 - [ ] Phase 5: Starless stretch, non-linear LRGB / HaRGB combine & masked color balance
 - [ ] Phase 6: Target-matched detail (core HDR or silky anti-crunch), sky cleanup & NXT v3
-- [ ] Phase 7: SPCC star polish, protected-screen reblend & 1:1 QA
+- [ ] Phase 7: SPCC star polish, protected-screen reblend, 1:1 QA & history sidecar
 ```
 
 ### Phase 1: Capability Check & Scan
@@ -82,3 +83,17 @@ Follow [reference/color-and-stretching.md](reference/color-and-stretching.md):
 1. Keep SPCC-calibrated RGB stars natural: gentle `apply_curves` (`saturation`) boost and light `remove_green_cast(0.20)` only if needed (avoid aggressive magenta removal that strips real K/M red-giant color).
 2. Reblend with `blend_stars` (`mode: "protected_screen"`, `strength: 0.90-1.0`, `coreProtection: 0.20-0.30`).
 3. Inspect `get_image_statistics` and `export_preview` for full frame plus `1:1` crops of **core**, **bright stars**, and **dark sky / corners**, then save final `.xisf`/`.jpg` via `save_image`.
+4. Write the required processing history sidecar (`<output_stem>.history.md`) alongside the final image and verify every step matches the exact parameters used to produce the final output.
+
+## Processing History Sidecar (Required)
+
+Every finished run MUST produce `<output_stem>.history.md` next to the final image (e.g., `M101_Final_RGB.history.md` next to `M101_Final_RGB.xisf`) so a human can replay the workflow step-by-step in PixInsight without the agent.
+
+Include:
+1. **Run Metadata:** Date, target, PixInsight version, pixel scale, source directory, kept/rejected frame counts per filter, alignment reference frame, and final output paths + channel statistics.
+2. **Ordered Replay Steps (1..N):** Every step that contributed to the final image, in exact execution order:
+   - **PixInsight Process Name** (and `pixinsight-mcp` tool name)
+   - **Target View(s)** and **Active Mask** (`none`, `<maskId>`, or `<maskId> (inverted)`)
+   - **Exact Parameters:** Every numeric value, enum, curve control-point list (`[[x,y], ...]`), DBE sample coordinates, mask settings, PixelMath expression, or custom PJSR block. Never use vague placeholders like "gentle curve" or "default settings".
+   - **Key Post-Step Check (when measured):** Resulting sky median/MAD or alignment RMS.
+3. **Clean Replay Sequence:** Exclude rolled-back or discarded experiments from the main numbered steps (optionally summarize notable retries or caveats in a separate **Notes** section at the bottom).
