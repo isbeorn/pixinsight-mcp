@@ -14,6 +14,12 @@ This reference details the linear calibration order, `ArcsinhStretch` + `GHS` st
    - Call `plate_solve` on `RGB_linear` / `OSC` (pass `raDeg`, `decDeg`, `pixelScaleArcsec` if headers lack hints).
    - Call `color_calibrate` (`method: "spcc"`, `whiteReference: "Average Spiral Galaxy"`, `backgroundNeutralization: true`, optional `qeCurve` and filter names).
    - If astrometry is unavailable, fall back to `method: "pcc"` or `method: "bn"`.
+   - **Camera curves per data type (SPCC and SPFC):** Always pass explicit filter and QE names. The tools load the curves from PixInsight's `filters.xspd`; an unknown name fails with close-match suggestions.
+     - **Mono:** the real filter set (for example `Astronomik Deep Sky R/G/B`) with the sensor QE curve.
+     - **Cooled OSC:** `Sony Color Sensor R/G/B` (or the `-UVIRcut` variant when the camera has a UV/IR-cut window), plus the matching `Sony CMOS ... / <filter>` entry when a broadband light-pollution filter is in the path. QE: `Ideal QE curve`, because these color curves already include the sensor response.
+     - **DSLR / mirrorless (stock):** the camera body's `R/G/B` curves (for example `Canon EOS 600D R/G/B`) with `qeCurve: "Ideal QE curve"`. If the exact body is missing, use the nearest body with the same sensor generation and write that choice in the history sidecar.
+     - **Astro-modified DSLR:** use the `Canon Full Spectrum R/G/B` curves (or the matching `Full Spectrum / <filter>` entry). Stock curves do not model the extra red response of a modified sensor, so the red calibration is wrong.
+   - **Gaia per instance:** SPFC and SPCC need local Gaia DR3/SP (or DR4/SP) files configured in the PixInsight instance that runs the job. Each instance slot has its own settings. If the PixInsight console error says the database files are not available, configure them in that instance (`Gaia`, `command: "configure"`, `dataRelease: Gaia.DataRelease_3_SP`, `databaseFilePaths: [[path], ...]`).
 6. **BXT Pass 2 (`run_bxt`, `correctOnly: false`):** `automaticPsf: true`, `sharpenStars: 0.25`, `sharpenNonstellar: 0.40-0.50`, `adjustStarHalos: -0.10` on `RGB_linear` / `OSC` and `L`.
 7. **Exact 1.0x Downsample (`resample_image`):** If `2x` drizzled, run `method: "integer_downsample"`, `factor: 2`, `downsamplingMode: "Average"` on all masters and save linear `1.0x` checkpoints.
 

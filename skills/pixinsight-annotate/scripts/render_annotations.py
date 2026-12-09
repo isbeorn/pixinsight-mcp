@@ -19,6 +19,24 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 
+SIXTEEN_BIT_TO_EIGHT_BIT = 1.0 / 257.0
+
+
+def open_as_rgba(path: str) -> Image.Image:
+    """Open an image as 8-bit RGBA.
+
+    PixInsight exports monochrome PNGs as 16-bit grayscale (mode I;16). A direct
+    convert("RGBA") clips those values to 255 and turns the image white, so
+    high-bit-depth grayscale is rescaled to 8 bits first.
+    """
+    img = Image.open(path)
+    if img.mode in ("I;16", "I;16B", "I;16L", "I"):
+        img = img.convert("I").point(lambda v: v * SIXTEEN_BIT_TO_EIGHT_BIT).convert("L")
+    elif img.mode == "F":
+        img = img.point(lambda v: v * 255.0).convert("L")
+    return img.convert("RGBA")
+
+
 def hex_to_rgba(hex_color: str, alpha: int = 255) -> tuple[int, int, int, int]:
     h = hex_color.lstrip("#")
     if len(h) == 6:
@@ -407,7 +425,7 @@ def render_annotated_image(spec_path: Path):
     with open(spec_path, "r", encoding="utf-8") as f:
         spec = json.load(f)
 
-    base_img = Image.open(spec["inputImage"]).convert("RGBA")
+    base_img = open_as_rgba(spec["inputImage"])
     W, H = base_img.size
     ss = int(spec.get("supersample", 2))
     scale = W / 4096.0
@@ -431,7 +449,7 @@ def render_annotated_image(spec_path: Path):
         tw, th = tx1 - tx0, ty1 - ty0
 
         if inset.get("nativeCropImage") and os.path.exists(inset["nativeCropImage"]):
-            crop_img = Image.open(inset["nativeCropImage"]).convert("RGBA")
+            crop_img = open_as_rgba(inset["nativeCropImage"])
         else:
             crop_img = base_img.crop((sx0, sy0, sx1, sy1))
         inset_img = crop_img.resize((tw, th), Image.Resampling.LANCZOS)
@@ -523,7 +541,7 @@ def render_annotated_image(spec_path: Path):
         hy = ty0 + 18 * scale * ss
         if inset.get("title"):
             draw.text((hx, hy), inset["title"], font=fonts["inset_title"], fill=hex_to_rgba(accent, 250), anchor="la")
-            hy += 44 * scale * ss
+            hy += 52 * scale * ss
         if inset.get("subtitle"):
             draw.text((hx, hy), inset["subtitle"], font=fonts["inset_sub"], fill=hex_to_rgba("#E6EEF8", 230), anchor="la")
             hy += 27 * scale * ss

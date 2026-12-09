@@ -1,11 +1,11 @@
 ---
 name: pixinsight-broadband
-description: End-to-end broadband OSC, Mono LRGB, and HaLRGB astrophotography processing in PixInsight via pixinsight-mcp, using LocalNormalization, 2x/CFA Drizzle, BXT Correct-Only, MARS MultiscaleGradientCorrection (SPFC + MGC when MARS covers the target, falling back to edge-pinned DBE), SPCC, exact 1.0x IntegerResample, ArcsinhStretch + GHS color-preserving stretches, and NoiseXTerminator v3. Use when calibrating, stacking, or post-processing broadband (OSC, RGB, LRGB, or HaLRGB) galaxies, reflection nebulae, dark dust/IFN, or star clusters in PixInsight.
+description: End-to-end broadband OSC, DSLR / mirrorless raw, Mono LRGB, and HaLRGB astrophotography processing in PixInsight via pixinsight-mcp, using LocalNormalization, 2x/CFA Drizzle, BXT Correct-Only, MARS MultiscaleGradientCorrection (SPFC + MGC when MARS covers the target, falling back to edge-pinned DBE), SPCC, exact 1.0x IntegerResample, ArcsinhStretch + GHS color-preserving stretches, and NoiseXTerminator v3. Use when calibrating, stacking, or post-processing broadband (OSC, RGB, LRGB, HaLRGB, or DSLR) galaxies, reflection nebulae, dark dust/IFN, or star clusters in PixInsight.
 ---
 
 # PixInsight Broadband Workflow
 
-Process broadband **OSC**, **Mono LRGB**, and **HaLRGB** data in PixInsight 1.9.5+ using `pixinsight-mcp` tools.
+Process broadband **OSC** (cooled astronomy cameras), **DSLR / mirrorless raw**, **Mono LRGB**, and **HaLRGB** data in PixInsight 1.9.5+ using `pixinsight-mcp` tools.
 
 ## Guardrails
 
@@ -33,16 +33,18 @@ Broadband Progress:
 
 1. Call `ping_pixinsight`, `get_capabilities`, and `list_open_images`.
 2. For raw data, call `scan_raw_dataset` (`includeFilePaths: true`) to verify OSC Bayer pattern or L/R/G/B/Ha frame counts, flats, and exposure-matched darks.
-3. Match the target class in [reference/target-playbooks.md](reference/target-playbooks.md).
+3. Pick the **data type branch** (mono, cooled OSC, or DSLR / mirrorless raw) from the file types and headers, as in [reference/preprocessing-broadband.md](reference/preprocessing-broadband.md) section 2. The branch sets bias/dark handling, `cosmetic_correction` CFA mode, drizzle settings, and the SPCC camera curves.
+4. Match the target class in [reference/target-playbooks.md](reference/target-playbooks.md). If a comet or asteroid may be in the field, also follow playbook 4.
 
 ### Phase 2: Calibration, Grading & Drizzle Stack
 
 Follow exact settings in [reference/preprocessing-broadband.md](reference/preprocessing-broadband.md):
 
-1. Build master bias/dark/flats (`calibrate_frames` + `integrate_calibration_master`).
-2. Calibrate lights (`pedestal: 100` for faint IFN/Ha, `0-100` for bright broadband) and run `cosmetic_correction` (`cfa: true` for undebayered OSC).
+1. Build master bias/dark/flats (`calibrate_frames` + `integrate_calibration_master`) per the data type branch. DSLR: ISO-matched bias with its median at the camera black level; darks only if temperature-matched.
+2. Calibrate lights (`pedestal: 100` for faint IFN/Ha, `0-100` for bright broadband) and run `cosmetic_correction` (`cfa: true` for undebayered OSC and DSLR raw).
 3. Grade frames with `measure_subframes`; reject worst FWHM/eccentricity/cloud outliers and pick the sharpest `L` (or `OSC`) frame as the global alignment reference.
-4. Run `align_and_integrate` (`useLocalNormalization: true`, `generateDrizzleData: true`, `rejection: "ESD"`, `distortionCorrection: true`) and `drizzle_integrate` (`scale: 2.0`, `dropShrink: 0.90`, `enableCFA: true` for undebayered OSC or `false` for mono/debayered).
+4. Run `align_and_integrate` (`useLocalNormalization: true`, `generateDrizzleData: true`, `rejection: "ESD"`, `distortionCorrection: true`). If the result lists `failedFrames`, read the reasons and retry with `noiseReductionFilterRadius: 2-4` (noisy DSLR frames) before rejecting frames.
+5. Run `drizzle_integrate` (`scale: 2.0`, `dropShrink: 0.90` when undersampled; `scale: 1.0`, `dropShrink: 1.0` for well-sampled OSC/DSLR data; `enableCFA: true` for OSC/DSLR CFA drizzle or `false` for mono/debayered).
 
 ### Phase 3: Linear Prep, MARS MGC / DBE, SPCC, BXT & 1.0x Downsample
 
@@ -50,7 +52,7 @@ Follow exact settings in [reference/preprocessing-broadband.md](reference/prepro
 2. Run synchronized `crop_image` across all views to remove dithering/registration edges.
 3. Combine linear `R`, `G`, `B` via `combine_channels` (`mode: "rgb"`) **before** gradient removal on mono RGB/LRGB. Never run `GradientCorrection` on separate `R`, `G`, `B` channels before combining, which introduces channel-mismatched radial color ripples.
 4. Run `run_bxt` (`correctOnly: true`) on `RGB`/`OSC` (and real `L` if present) **before** astrometric/photometric steps.
-5. Run `plate_solve` on `RGB`/`OSC` (and real `L` if present) and inspect `marsCoverage` in the returned JSON:
+5. Run `plate_solve` on `RGB`/`OSC` (and real `L` if present) and inspect `marsCoverage` in the returned JSON. Pass explicit SPFC/SPCC filter and QE curve names for the data type branch ([reference/color-and-stretching.md](reference/color-and-stretching.md) section 1.5):
    - **Preferred path — MARS covers target (`marsCoverage.covered === true` and matching `R/G/B` filters exist, plus local Gaia DR3/SP is configured):**
      1. Run `flux_calibrate` (`SpectrophotometricFluxCalibration`, `narrowbandMode: false`, `generateGraphs: false`).
      2. Run `remove_gradient` (`method: "mgc"`, `useMars: true`, `scale: 384`, `mgcEdgeCorrection: true` for galaxies/fields, or `scale: 512` for wide diffuse nebulae/IFN). Because MGC compares against the MARS reference survey, it removes both edge ramps and central color domes without eating faint tidal arms or IFN.
