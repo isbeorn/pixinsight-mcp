@@ -9,7 +9,7 @@ Process mono narrowband data (`Ha`, `OIII`, `SII`) in PixInsight 1.9.5+ using `p
 
 ## Guardrails
 
-- **Check capabilities first:** Call `ping_pixinsight` and `get_capabilities`. Use `StarNet2` when installed (`mode: "starnet2"`); fall back to native `StarMask` only if no star-removal plugin exists.
+- **Check capabilities first:** Call `ping_pixinsight` and `get_capabilities`. Check `marsDatabases` (MARS DR2 includes `Ha` and `OIII` tiles, not `SII`) and `gaiaDr3SpFiles`. Use `StarNet2` when installed (`mode: "starnet2"`); fall back to native `StarMask` only if no star-removal plugin exists.
 - **Protect source data:** Write all calibration, drizzle, and export files to a separate output directory. Never overwrite raw subframes.
 - **Clone before mutating:** Call `clone_image` before destructive steps (`run_bxt`, `stretch_image`, `enhance_detail`, `run_nxt`, `apply_curves`, `color_saturation`). Roll back with `restore_clone` if artifacts appear.
 - **Gate every milestone:** Run `get_image_statistics` (target background `0.08-0.13`, zero highlight clipping) and inspect `export_preview` across **full frame** plus `1:1` crops of **nebula core**, **bright stars**, and **dark sky / corners** before finalizing.
@@ -50,7 +50,9 @@ Follow exact thresholds and parameters in [reference/preprocessing-drizzle.md](r
 
 1. Open all `2x` drizzled masters (`Ha`, `OIII`, `SII`).
 2. Run synchronized `crop_image` across all channels to trim dithering edges.
-3. Run `remove_gradient` (`method: "gc"` for isolated nebulae, or degree-1 `method: "abe"` when emission spans 80–100% of the frame) on each channel.
+3. Remove linear gradients per channel:
+   - **Preferred for `Ha` and `OIII` when MARS covers the target:** Plate-solve (`plate_solve`) and check `marsCoverage.matchingFilters` for `"Ha"` / `"OIII"`. When covered and local Gaia DR3/SP is configured, run `flux_calibrate` (`narrowbandMode: true`, `grayFilterWavelength: 656.3` for `Ha` or `500.7` for `OIII`, `grayFilterBandwidth: 3.0`) followed by `remove_gradient` (`method: "mgc"`, `useMars: true`, `marsGrayFilter: "Ha"` or `"OIII"`, `scale: 512`, `mgcEdgeCorrection: true`). This removes complex gradients without erasing faint extended emission shells.
+   - **For `SII` or targets outside MARS coverage (e.g., Helix Nebula):** Run `remove_gradient` (`method: "gc"` for isolated nebulae, or degree-1 `method: "abe"` when emission spans 80–100% of the frame), followed by starless edge-pinned `DBE` in Phase 4 if corner gradients remain.
 4. Run two-pass linear `run_bxt` on each `2x` master (`correctOnly: true`, then `correctOnly: false`, `sharpenStars: 0.25-0.28`, `sharpenNonstellar: 0.40-0.45`, `adjustStarHalos: -0.10 to -0.15`).
 5. Downsample each master to exact `1.0x` with `resample_image` (`method: "integer_downsample"`, `factor: 2`, `downsamplingMode: "Average"`). Save the `1.0x` linear masters as a checkpoint.
 6. **Pre-integrated master check:** If starting from pre-integrated stacks rather than raw subframes aligned to a shared reference, run `align_masters` (`OIII`/`SII` onto `Ha` with `distortionCorrection: true`) and apply a synchronized `crop_image` to trim registration borders before Phase 4. Never assume pre-integrated masters share the same pixel grid.

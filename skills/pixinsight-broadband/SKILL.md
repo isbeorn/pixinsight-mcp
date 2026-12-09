@@ -1,6 +1,6 @@
 ---
 name: pixinsight-broadband
-description: End-to-end broadband OSC, Mono LRGB, and HaLRGB astrophotography processing in PixInsight via pixinsight-mcp, using LocalNormalization, 2x/CFA Drizzle, BXT Correct-Only before SPCC, exact 1.0x IntegerResample, ArcsinhStretch + GHS color-preserving stretches, stretched StarNet2 unscreen, non-linear LRGBCombination, Ha continuum injection, and NoiseXTerminator v3 color/frequency separation. Use when calibrating, stacking, or post-processing broadband (OSC, RGB, LRGB, or HaLRGB) galaxies, reflection nebulae, dark dust/IFN, or star clusters in PixInsight.
+description: End-to-end broadband OSC, Mono LRGB, and HaLRGB astrophotography processing in PixInsight via pixinsight-mcp, using LocalNormalization, 2x/CFA Drizzle, BXT Correct-Only, MARS MultiscaleGradientCorrection (SPFC + MGC when MARS covers the target, falling back to edge-pinned DBE), SPCC, exact 1.0x IntegerResample, ArcsinhStretch + GHS color-preserving stretches, and NoiseXTerminator v3. Use when calibrating, stacking, or post-processing broadband (OSC, RGB, LRGB, or HaLRGB) galaxies, reflection nebulae, dark dust/IFN, or star clusters in PixInsight.
 ---
 
 # PixInsight Broadband Workflow
@@ -9,7 +9,7 @@ Process broadband **OSC**, **Mono LRGB**, and **HaLRGB** data in PixInsight 1.9.
 
 ## Guardrails
 
-- **Check capabilities first:** Call `ping_pixinsight` and `get_capabilities`. Use `StarNet2` (`mode: "starnet2"`) or `StarXTerminator` when installed; fall back to native `StarMask` only if neither is available.
+- **Check capabilities first:** Call `ping_pixinsight` and `get_capabilities`. Check `marsDatabases`, `gaiaDr3SpFiles`, and `recommendedGradientWorkflow` (`"mgc_mars"` vs `"dbe"`). Use `StarNet2` (`mode: "starnet2"`) or `StarXTerminator` when installed; fall back to native `StarMask` only if neither is available.
 - **Protect source data:** Write all intermediates and exports to a separate output folder. Never overwrite raw frames or pre-integrated masters.
 - **Clone before mutating:** Call `clone_image` before destructive steps (`run_bxt`, `color_calibrate`, `stretch_image`, `enhance_detail`, `run_nxt`, `apply_curves`). Roll back with `restore_clone` if artifacts appear.
 - **Keep SPCC ordering strict:** Always run `run_bxt(correctOnly: true)` **before** `plate_solve` and `color_calibrate(method: "spcc")`, and run full deconvolution `run_bxt(correctOnly: false)` **after** SPCC while still linear.
@@ -44,17 +44,22 @@ Follow exact settings in [reference/preprocessing-broadband.md](reference/prepro
 3. Grade frames with `measure_subframes`; reject worst FWHM/eccentricity/cloud outliers and pick the sharpest `L` (or `OSC`) frame as the global alignment reference.
 4. Run `align_and_integrate` (`useLocalNormalization: true`, `generateDrizzleData: true`, `rejection: "ESD"`, `distortionCorrection: true`) and `drizzle_integrate` (`scale: 2.0`, `dropShrink: 0.90`, `enableCFA: true` for undebayered OSC or `false` for mono/debayered).
 
-### Phase 3: Linear Prep, SPCC, BXT & 1.0x Downsample
+### Phase 3: Linear Prep, MARS MGC / DBE, SPCC, BXT & 1.0x Downsample
 
 1. Open masters (`OSC`, or `L`, `R`, `G`, `B`, optional `Ha`). If starting from pre-integrated stacks, run `align_masters` onto `L` (or `R`) first.
 2. Run synchronized `crop_image` across all views to remove dithering/registration edges.
 3. Combine linear `R`, `G`, `B` via `combine_channels` (`mode: "rgb"`) **before** gradient removal on mono RGB/LRGB. Never run `GradientCorrection` on separate `R`, `G`, `B` channels before combining, which introduces channel-mismatched radial color ripples.
-4. Remove linear gradients on the combined `RGB`/`OSC` (and real `L` if present) with smooth `remove_gradient` using edge-pinned, star-free `method: "dbe"` (perimeter samples at `0.006..0.994` to avoid border spline extrapolation, nudged off bright stars and target galaxies), or `method: "gc"` only when verified free of radial color rings.
-5. Run linear deconvolution and photometric color calibration in exact order:
-   - `run_bxt` (`correctOnly: true`) on `RGB`/`OSC` (and real `L` if present).
-   - `plate_solve` + `color_calibrate` (`method: "spcc"`, `whiteReference: "Average Spiral Galaxy"`, `backgroundNeutralization: true`), or native `BackgroundNeutralization` + `ColorCalibration` (`structureDetection: true`) if plate solve cannot reach Gaia catalogs.
-   - `run_bxt` (`correctOnly: false`, `sharpenStars: 0.20-0.25`, `sharpenNonstellar: 0.35-0.45`, `adjustStarHalos: -0.05 to -0.10`) on `RGB`/`OSC` and real `L`.
-6. If `2x` drizzled, downsample to exact `1.0x` via `resample_image` (`method: "integer_downsample"`, `factor: 2`, `downsamplingMode: "Average"`) and save linear checkpoints.
+4. Run `run_bxt` (`correctOnly: true`) on `RGB`/`OSC` (and real `L` if present) **before** astrometric/photometric steps.
+5. Run `plate_solve` on `RGB`/`OSC` (and real `L` if present) and inspect `marsCoverage` in the returned JSON:
+   - **Preferred path — MARS covers target (`marsCoverage.covered === true` and matching `R/G/B` filters exist, plus local Gaia DR3/SP is configured):**
+     1. Run `flux_calibrate` (`SpectrophotometricFluxCalibration`, `narrowbandMode: false`, `generateGraphs: false`).
+     2. Run `remove_gradient` (`method: "mgc"`, `useMars: true`, `scale: 384`, `mgcEdgeCorrection: true` for galaxies/fields, or `scale: 512` for wide diffuse nebulae/IFN). Because MGC compares against the MARS reference survey, it removes both edge ramps and central color domes without eating faint tidal arms or IFN.
+     3. Run `color_calibrate` (`method: "spcc"`, `whiteReference: "Average Spiral Galaxy"`, `backgroundNeutralization: true`).
+   - **Fallback path — MARS not installed or target outside MARS sky coverage (e.g., southern sky):**
+     1. Run `remove_gradient` (`method: "dbe"`, edge-pinned perimeter samples at `0.006..0.994`, nudged off bright stars and target galaxies) on the combined linear `RGB`/`OSC` (and real `L` if present).
+     2. Run `color_calibrate` (`method: "spcc"`, `whiteReference: "Average Spiral Galaxy"`, `backgroundNeutralization: true`), or native `BackgroundNeutralization` + `ColorCalibration` (`structureDetection: true`) if plate solve cannot reach Gaia catalogs.
+6. Run full linear deconvolution `run_bxt` (`correctOnly: false`, `sharpenStars: 0.20-0.25`, `sharpenNonstellar: 0.35-0.45`, `adjustStarHalos: -0.05 to -0.10`) on `RGB`/`OSC` and real `L`.
+7. If `2x` drizzled, downsample to exact `1.0x` via `resample_image` (`method: "integer_downsample"`, `factor: 2`, `downsamplingMode: "Average"`) and save linear checkpoints.
 
 ### Phase 4: Single Linear NXT, Restrained Stretch & Optional Star Separation
 
