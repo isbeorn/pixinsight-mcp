@@ -75,10 +75,11 @@ In `watcher` mode, use `scripts/windows/mcp-pause.bat`, `mcp-resume.bat`, and `m
 
 ## Bundled Skills
 
-- `skills/pixinsight-narrowband/` — Mono narrowband (SHO, Foraxx SHO, HOO, dynamic Foraxx HOO + synthetic RGB stars) with `LocalNormalization`, `2x Drizzle -> BXT -> 1.0x IntegerResample`, stretched `StarNet2` unscreen, and `1:1` QA checks.
-- `skills/pixinsight-broadband/` — Broadband OSC, Mono LRGB, and HaLRGB (galaxies, reflection/dark dust/IFN, star clusters) with CFA/2x Drizzle, `BXT Correct-Only -> SPCC -> BXT Sharpen`, `ArcsinhStretch` + GHS, non-linear `LRGBCombination`, and Ha continuum injection.
+- `skills/pixinsight-narrowband/` — Mono narrowband (SHO, Foraxx SHO, HOO, dynamic Foraxx HOO + synthetic RGB stars) with `LocalNormalization`, `2x Drizzle -> BXT -> 1.0x IntegerResample`, stretched `StarNet2` unscreen, `1:1` QA checks, and replayable `.history.md` sidecars.
+- `skills/pixinsight-broadband/` — Broadband OSC, Mono LRGB, and HaLRGB (galaxies, reflection/dark dust/IFN, star clusters) with CFA/2x Drizzle, combined-RGB edge-pinned DBE, `BXT Correct-Only -> SPCC -> BXT Sharpen`, restrained `ArcsinhStretch` + GHS, `1:1` QA checks, and replayable `.history.md` sidecars.
+- `skills/pixinsight-annotate/` — Publication-grade scientific annotations with TAN WCS verification, zoomed cutout insets with dual projection lines, true North/East compass roses, angular scale bars, minimal metadata plates, and replayable `.annotations.json` sidecars.
 
-Copy either folder into your agent's skills directory (for example `~/.agents/skills/`) to enable it globally.
+Copy any folder into your agent's skills directory (for example `~/.agents/skills/`) to enable it globally.
 
 ## Development & Checks
 
