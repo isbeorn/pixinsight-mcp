@@ -53,10 +53,10 @@ For each filter (`L`, `R`, `G`, `B`, optional `Ha`):
 
 ### 2d. OSC / DSLR Registration Choice
 
-- **CFA Drizzle Path (recommended with >= 20 frames and dithering or drift):** Run `debayer_frames` (`bayerPattern: "Auto"` or the sensor pattern) only for alignment, then `align_and_integrate` with `generateDrizzleData: true`, then `drizzle_integrate` with `enableCFA: true`. CFA drizzle rebuilds full RGB from the raw Bayer drops without interpolation blur.
+- **CFA Drizzle Path (only with >= 20 frames and real dithering):** Real dithering means scattered offsets of several pixels between frames. Natural drift of 1-2 px per frame is not enough: red and blue cover only 1 in 4 pixels, and with little dither spread many output pixels get only one Bayer colour (Siril drizzle documentation; measured on a Canon 550D set with |z| up to 40 in `check_bayer_pattern`). Run `debayer_frames` (`bayerPattern: "Auto"` or the sensor pattern) only for alignment, then `align_and_integrate` with `generateDrizzleData: true`, then `drizzle_integrate` with `enableCFA: true`. CFA drizzle rebuilds full RGB from the raw Bayer drops without interpolation blur.
   - Undersampled data (star FWHM < about 2 px): `scale: 2.0`, `dropShrink: 0.90`.
   - Well-sampled data (FWHM >= about 3 px, typical for long focal length DSLR work): `scale: 1.0`, `dropShrink: 1.0`. Then skip the later 1.0x downsample.
-  - Without dithering the CFA drop pattern repeats and can leave a fine grid; check a 1:1 crop of dark sky.
+  - **Gate (required):** Run `check_bayer_pattern` on the CFA drizzle stack and on the debayered `align_and_integrate` stack. If the drizzle stack shows `patternDetected` (|z| > 10, typically red and blue with opposite signs at the frame edges) and the debayered stack does not, use the debayered stack. Do not try to repair a CFA checkerboard later; it survives stretching and noise reduction.
 - **Standard Debayer Path:** Run `debayer_frames`, then `align_and_integrate` + `drizzle_integrate` (`enableCFA: false`, `scale: 2.0`, `dropShrink: 0.90`), or plain integration when not drizzling.
 
 ## 3. Subframe Grading (`measure_subframes`)
@@ -95,6 +95,7 @@ When starting from pre-integrated masters (`L`, `R`, `G`, `B`, `Ha`) instead of 
 - PixInsight master-frames tutorial (calibration, dark optimization): https://pixinsight.com/tutorials/master-frames/
 - PixInsight SPCC documentation (camera filter curves, QE curves): https://pixinsight.com/doc/docs/SPCC/SPCC.html
 - PixInsight forum, what SPCC filter curves include: https://pixinsight.com/forum/index.php?threads/what-exactly-do-the-spcc-filter-curves-include.22294/
+- Siril documentation, drizzle (CFA drizzle at scale 1, coverage needs scattered dither positions): https://siril.readthedocs.io/en/latest/preprocessing/drizzle.html
 - PixInsight forum, Bayer drizzle instead of debayering with OSC: https://pixinsight.com/forum/index.php?threads/bayer-drizzle-instead-of-de-bayering-with-osc.12996/
 - PixInsight forum, dark frames with an uncooled DSLR: https://pixinsight.com/forum/index.php?threads/what-is-best-practice-using-dark-frames-with-an-uncooled-dslr.11389/
 - PixInsight forum, CFA keyword and raw CFA hints: https://pixinsight.com/forum/index.php?threads/wbpp-keyword-to-indicate-cfa-frames.21648/

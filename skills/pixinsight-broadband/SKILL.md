@@ -24,7 +24,7 @@ Broadband Progress:
 - [ ] Phase 2: Calibration, subframe grading & 2x (or CFA) Drizzle stack
 - [ ] Phase 3: Linear crop, gradient removal, BXT Correct-Only -> SPCC -> BXT Sharpen & 1.0x resample
 - [ ] Phase 4: Single linear NXT, restrained direct stretch & optional star separation
-- [ ] Phase 5: Optional LRGB / HaRGB combine & smooth luminance-masked color
+- [ ] Phase 5: Optional LRGB / HaRGB combine & range-masked color
 - [ ] Phase 6: Restrained detail, sky chroma neutralization & chroma-only finish
 - [ ] Phase 7: SPCC star polish, protected-screen reblend, 1:1 QA & history sidecar
 ```
@@ -44,7 +44,8 @@ Follow exact settings in [reference/preprocessing-broadband.md](reference/prepro
 2. Calibrate lights (`pedestal: 100` for faint IFN/Ha, `0-100` for bright broadband) and run `cosmetic_correction` (`cfa: true` for undebayered OSC and DSLR raw).
 3. Grade frames with `measure_subframes`; reject worst FWHM/eccentricity/cloud outliers and pick the sharpest `L` (or `OSC`) frame as the global alignment reference.
 4. Run `align_and_integrate` (`useLocalNormalization: true`, `generateDrizzleData: true`, `rejection: "ESD"`, `distortionCorrection: true`). If the result lists `failedFrames`, read the reasons and retry with `noiseReductionFilterRadius: 2-4` (noisy DSLR frames) before rejecting frames.
-5. Run `drizzle_integrate` (`scale: 2.0`, `dropShrink: 0.90` when undersampled; `scale: 1.0`, `dropShrink: 1.0` for well-sampled OSC/DSLR data; `enableCFA: true` for OSC/DSLR CFA drizzle or `false` for mono/debayered).
+5. Run `drizzle_integrate` (`scale: 2.0`, `dropShrink: 0.90` when undersampled; `scale: 1.0`, `dropShrink: 1.0` for well-sampled OSC/DSLR data; `enableCFA: true` for OSC/DSLR CFA drizzle or `false` for mono/debayered). CFA drizzle needs real dithering (scattered offsets of several pixels), not 1-2 px drift.
+6. **OSC/DSLR gate:** Run `check_bayer_pattern` on the drizzle stack and on the debayered stack. If only the drizzle stack shows `patternDetected`, continue with the debayered stack.
 
 ### Phase 3: Linear Prep, MARS MGC / DBE, SPCC, BXT & 1.0x Downsample
 
@@ -69,19 +70,24 @@ Follow [reference/color-and-stretching.md](reference/color-and-stretching.md):
 
 1. Apply **one** clean standard linear `run_nxt` pass (`denoise: 0.65-0.75`, `detail: 0.12-0.18`, `iterations: 1`, without frequency split) while linear so photon noise cleans smoothly without mottled "worm" artifacts.
 2. **Do not synthesize a fake `L` from pure RGB** for `LRGBCombination` when no dedicated Luminance filter exists—stretching a synthetic `L` adds noise without adding SNR.
-3. Stretch directly with restrained `stretch_image` (`ghs` + gentle `ArcsinhStretch` `stretch: 4-8`, `protectHighlights: true` + `ghs` with `ghsHP: 0.75-0.85`), landing sky median directly at `0.08-0.11` with sky `MAD <= 0.015`. Never overshoot sky median to `0.18+` and crush it back with steep curves.
+3. **Measure, then stretch to targets** (see [reference/color-and-stretching.md](reference/color-and-stretching.md) section 2.4). Measure the linear sky, sky MAD and target radial profiles with `run_script`, then stretch in two stages:
+   - **Stage 1, sky-limited global stretch:** `stretch_image` arcsinh with `shadowsClipping` (black point) at about sky - 8 x MAD, then `stretch_image` ht with shadows/midtones fitted to the measured arcsinh output so the sky lands at `0.10-0.12` with sky `MAD <= 0.015` and cores below `0.95`.
+   - **Stage 2, target lift:** through a sky-zeroed `range` mask, apply an RGB (`K`) curve that lifts the target body. Typical galaxy targets in the final sRGB image: faint disks and arms `0.35-0.50`, inner disk `0.65-0.75`, cores `<= 0.93`. Check them with the same measurement.
+   - A single GHS with the symmetry point at the sky level keeps the sky right but leaves galaxies dim (measured on the Leo Triplet: arms 0.19, faint disk 0.16). Never overshoot the sky to `0.18+` and crush it back with steep curves.
 4. **Star separation policy:** On crowded starfields (Milky Way nebulae), extract stars with `StarXTerminator` (`unscreen: true`) or `StarNet2` (`linearData: false`). On sparse wide-field galaxies (e.g., M101), **prefer direct stars-included GHS with highlight protection (`HP: 0.75-0.82`)** unless `StarXTerminator` is verified clean—`StarNet2` frequently leaves round star-halo ghosts and chews up compact H-II knots in spiral arms.
 
 ### Phase 5: Optional LRGB / HaRGB Combine & Masked Color
 
 1. Only if dedicated `L` frames exist, stretch starless `L` gently (`ghsHP: 0.78-0.88`, `MAD <= 0.015`) and fold into `RGB` via `combine_channels` (`mode: "lrgb"`, `lightnessWeight: 0.45-0.50`, `saturationWeight: 0.42-0.48`).
 2. For HaLRGB, subtract scaled Red continuum from `Ha` (`run_pixelmath`) and inject via `combine_channels` (`mode: "hargb"`, `haStrength: 0.30-0.50`).
-3. Apply subtle `remove_green_cast` (`amount: 0.30-0.45`) if any green tint remains, then attach a **smooth, blur-feathered `Luminance` mask** (sky floor zeroed smoothly—avoid sharp `RangeSelection` cuts that ring companion galaxies) before `color_saturation` or `apply_curves` (`saturation`).
+3. **Target mask:** `create_mask` with `maskType: "range"`, `lowLimit` at sky median + 3 x sky MAD of the stretched image, `fuzziness: 0.08`, `smoothness: 12`, `blurSigma: 8-10` (the blur prevents sharp rings around companion galaxies). Check that the mask is about 0 on the sky. Do not use `maskType: "luminance"` for this: it is the raw L* channel, so the sky keeps about 0.3-0.4 weight.
+4. Attach the mask before `color_saturation` or `apply_curves` (`saturation`).
+5. **Green check by measurement:** Measure the sky-subtracted R/G/B ratios in several target regions. Only if green is the highest channel in all of them, apply `remove_green_cast` (`amount: 0.30-0.50`, `average_neutral`) **through the target mask**. Unmasked SCNR clips green sky noise and turns the sky magenta (measured: G 0.113 vs R/B 0.116). Opinions on SCNR after SPCC differ (it can hide a real hue), so keep the amount at or below 0.5 and record the measured ratios.
 
 ### Phase 6: Restrained Detail, Sky Chroma & Finishing
 
 1. **Avoid over-processing and mottling:** Do **not** stack multiple `NXT` passes or apply `LHE` to delicate galaxy arms. Reserve tight-core `HDRMT` (`5-6` layers, `25-40%` blend) only if the nucleus approaches clipping.
-2. Invert the smooth luminance mask to gently neutralize faint residual sky chroma (`apply_curves`, `channel: "saturation"`), remove mask, and shape final contrast gently with an **RGB (`K`)** curve (never RGB coordinates on CIE `L*`).
+2. Invert the target mask to gently neutralize faint residual sky chroma (`apply_curves`, `channel: "saturation"`), remove mask, and shape final contrast gently with an **RGB (`K`)** curve (never RGB coordinates on CIE `L*`).
 3. If any residual color speckle remains after stretching, apply at most **one** chroma-only `run_nxt` finish (`enableColorSeparation: true`, `enableFrequencySeparation: false`, `denoiseColor: 0.60-0.70`, `denoiseIntensity: 0.08-0.12`, `iterations: 1`).
 
 ### Phase 7: Star Polish, Reblend & 1:1 QA

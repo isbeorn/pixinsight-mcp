@@ -20,6 +20,7 @@ This reference details the linear calibration order, `ArcsinhStretch` + `GHS` st
      - **DSLR / mirrorless (stock):** the camera body's `R/G/B` curves (for example `Canon EOS 600D R/G/B`) with `qeCurve: "Ideal QE curve"`. If the exact body is missing, use the nearest body with the same sensor generation and write that choice in the history sidecar.
      - **Astro-modified DSLR:** use the `Canon Full Spectrum R/G/B` curves (or the matching `Full Spectrum / <filter>` entry). Stock curves do not model the extra red response of a modified sensor, so the red calibration is wrong.
    - **Gaia per instance:** SPFC and SPCC need local Gaia DR3/SP (or DR4/SP) files configured in the PixInsight instance that runs the job. Each instance slot has its own settings. If the PixInsight console error says the database files are not available, configure them in that instance (`Gaia`, `command: "configure"`, `dataRelease: Gaia.DataRelease_3_SP`, `databaseFilePaths: [[path], ...]`).
+   - **Small flat mismatches (dust shadows):** MGC/DBE cannot remove a dark dust donut of 100-300 px; a smaller MGC scale removes galaxy halo flux (on M66, scale 128 removed 12 % of the halo and the spot remained). The real fix is matching flats. If none exist, measure the spot's radial profile per channel (annulus medians against a reference ring) and divide by it inside the spot with a cosine taper, before SPFC, using `run_script`. Record the profile in the history sidecar.
 6. **BXT Pass 2 (`run_bxt`, `correctOnly: false`):** `automaticPsf: true`, `sharpenStars: 0.25`, `sharpenNonstellar: 0.40-0.50`, `adjustStarHalos: -0.10` on `RGB_linear` / `OSC` and `L`.
 7. **Exact 1.0x Downsample (`resample_image`):** If `2x` drizzled, run `method: "integer_downsample"`, `factor: 2`, `downsamplingMode: "Average"` on all masters and save linear `1.0x` checkpoints.
 
@@ -34,6 +35,12 @@ This reference details the linear calibration order, `ArcsinhStretch` + `GHS` st
 3. **Stretched `StarNet2` Unscreen (`extract_stars`):**
    - Call `extract_stars` (`mode: "starnet2"`, **`linearData: false`** -> `unscreen: true`) on `RGB`/`OSC` (and on `L` for Mono LRGB).
    - Why stretched unscreen: extracts full Gaussian star wings and diffraction spikes cleanly with zero ghost halos and preserves true SPCC star colors.
+
+4. **Measured Two-Stage Stretch (stars included; preferred for galaxy fields):**
+   - Measure on the final linear image (after linear NXT) with `run_script`: sky median and MAD from a star-free box, and median profiles of the targets (galaxy annuli at a few radii, or boxes along an edge-on disk).
+   - **Stage 1:** `stretch_image` `method: "arcsinh"`, `arcsinhFactor: 100-300`, `shadowsClipping` = sky - 8 x MAD. Measure the result (sky, MAD, target values). Then fit `stretch_image` `method: "ht"` (`shadowsClipping`, `midtones`) to those measured values with the exact HT midtones transfer function `y = (m - 1) x / ((2m - 1) x - m)` on `x = (a - s) / (1 - s)`. Constraints: sky `0.10-0.12`, sky MAD `<= 0.015`, brightest core `<= 0.95`. Do not model ArcsinhStretch from its formula; its normalization differs from a plain `asinh(b x) / asinh(b)`, so always measure its output.
+   - **Stage 2:** Build a sky-zeroed `range` mask (Phase 5 settings in SKILL.md). Through it, apply `apply_curves` (`channel: "rgb"`) with the identity point at the sky (`[sky, sky]`) and points that map the measured target values to the target levels (faint disks/arms `0.35-0.50`, inner disk `0.65-0.75`, cores `<= 0.93`). Example from the Leo Triplet (sky 0.114): `[[0,0],[0.114,0.114],[0.20,0.27],[0.30,0.42],[0.45,0.60],[0.66,0.84],[0.75,0.90],[1,1]]`.
+   - Why two stages: for faint targets the sky noise sets a hard limit. A global stretch that makes a faint disk bright also makes the sky noisy, and the mask moves that lift to the target only.
 
 ## 3. Starless Stretch, Non-Linear LRGBCombination & Ha Continuum Injection
 
