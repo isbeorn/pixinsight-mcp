@@ -24,6 +24,10 @@ const MAX_OUTPUT_PEDESTAL = 1000;
 const DEFAULT_COSMETIC_SIGMA = 3.0;
 const DEFAULT_PIXEL_SCALE_ARCSEC = 1.0;
 const DEFAULT_LN_SCALE = 1024;
+const MAX_STAR_NOISE_REDUCTION_RADIUS = 50;
+const MAX_STAR_STRUCTURE_LAYERS = 8;
+const MIN_RANSAC_TOLERANCE = 0.1;
+const MAX_RANSAC_TOLERANCE = 8;
 const MIN_LN_SCALE = 128;
 const MAX_LN_SCALE = 4096;
 const DEFAULT_DRIZZLE_SCALE = 2.0;
@@ -704,6 +708,48 @@ export async function runDrizzleIntegrate(
   };
 }
 
+export interface StarDetectionOptions {
+  noiseReductionFilterRadius?: number;
+  sensitivity?: number;
+  structureLayers?: number;
+  ransacTolerance?: number;
+}
+
+export interface FailedRegistration {
+  file: string;
+  reason: string;
+}
+
+interface StarAlignmentRunResult {
+  registered: string[];
+  failed: FailedRegistration[];
+}
+
+const STAR_ALIGNMENT_LOG_NAME = 'StarAlignment.log';
+const MAX_FAILURE_REASON_LINES = 4;
+
+function buildStarDetectionAssignments(options: StarDetectionOptions): string {
+  const assignments: string[] = [];
+
+  if (options.noiseReductionFilterRadius !== undefined) {
+    assignments.push(`P.noiseReductionFilterRadius = ${options.noiseReductionFilterRadius};`);
+  }
+
+  if (options.sensitivity !== undefined) {
+    assignments.push(`P.sensitivity = ${options.sensitivity};`);
+  }
+
+  if (options.structureLayers !== undefined) {
+    assignments.push(`P.structureLayers = ${options.structureLayers};`);
+  }
+
+  if (options.ransacTolerance !== undefined) {
+    assignments.push(`P.ransacTolerance = ${options.ransacTolerance};`);
+  }
+
+  return assignments.join('\n      ');
+}
+
 export async function runAlignAndIntegrate(
   bridge: BridgeClient,
   params: {
@@ -718,10 +764,12 @@ export async function runAlignAndIntegrate(
     generateDrizzleData?: boolean;
     useLocalNormalization?: boolean;
     localNormalizationScale?: number;
-  }
+  } & StarDetectionOptions
 ): Promise<{
   referenceFile: string;
   alignedFiles: string[];
+  failedFrames: FailedRegistration[];
+  starAlignmentLogPath: string;
   drizzleFiles: string[];
   xnmlFiles: string[];
   masterOutputPath: string;
@@ -732,7 +780,10 @@ export async function runAlignAndIntegrate(
 
   await mkdir(params.alignedDir, { recursive: true });
   const refFile = params.referenceFile || params.inputFiles[0];
+  const logPath = join(params.alignedDir, STAR_ALIGNMENT_LOG_NAME);
 
+  // The console log is the only place StarAlignment explains a failed target
+  // (too few stars, RANSAC failure), so capture it and attach the reason per frame.
   const alignCode = `
     (function() {
       var files = ${jsPathArray(params.inputFiles)};
@@ -748,26 +799,78 @@ export async function runAlignAndIntegrate(
       P.distortionCorrection = ${params.distortionCorrection ? 'true' : 'false'};
       P.inheritAstrometricSolution = true;
       P.generateDrizzleData = ${params.generateDrizzleData ? 'true' : 'false'};
+      ${buildStarDetectionAssignments(params)}
       P.onError = StarAlignment.Continue;
+      P.noGUIMessages = true;
+
+      console.beginLog();
       var ok = P.executeGlobal();
+      var log = String(console.endLog().toString());
+
+      var logFile = new File;
+      logFile.createForWriting(${jsPath(logPath)});
+      logFile.outText(log);
+      logFile.close();
+
       if (ok === false) throw new Error('StarAlignment failed.');
-      return 'OK';
+
+      function failureReason(file) {
+        var name = File.extractName(file);
+        var start = log.lastIndexOf(name);
+        if (start < 0) return 'No StarAlignment log entry found for this target.';
+        var next = log.indexOf('* Loading target file', start + name.length);
+        var section = log.substring(start, next < 0 ? log.length : next);
+        var lines = section.split('\\n');
+        var picked = [];
+        for (var j = 0; j < lines.length; ++j) {
+          var line = lines[j].replace(/^\\[[^\\]]*\\]\\s*/, '').trim();
+          if (line.indexOf('**') === 0 && picked.indexOf(line) < 0) picked.push(line);
+        }
+        if (picked.length === 0) return 'StarAlignment did not register this target.';
+        return picked.slice(-${MAX_FAILURE_REASON_LINES}).join(' | ');
+      }
+
+      var registered = [];
+      var failed = [];
+      for (var i = 0; i < files.length; ++i) {
+        var row = P.outputData[i];
+        var outPath = row ? String(row[0] || '') : '';
+        if (outPath.length > 0 && File.exists(outPath)) {
+          registered.push(outPath);
+        } else {
+          failed.push({ file: files[i], reason: failureReason(files[i]) });
+        }
+      }
+      return JSON.stringify({ registered: registered, failed: failed });
     })();
   `;
-  await bridge.executePjsr(alignCode, bridge.getConfig().batchTimeoutMs);
+  const alignRes = await bridge.executePjsr<StarAlignmentRunResult>(
+    alignCode,
+    bridge.getConfig().batchTimeoutMs
+  );
 
-  const alignedFiles = await collectAstroFiles(params.alignedDir, false);
-
-  if (alignedFiles.length === 0) {
-    throw new Error(`StarAlignment produced 0 registered files in ${params.alignedDir}.`);
+  if (!alignRes.parsed) {
+    throw new Error(`StarAlignment returned no result. See ${logPath}.`);
   }
 
+  // Use only this run's outputs, so stale frames left in alignedDir are never stacked.
+  const alignedFiles = alignRes.parsed.registered;
+  const failedFrames = alignRes.parsed.failed;
+
+  if (alignedFiles.length === 0) {
+    const reasons = failedFrames.map((f) => `${basename(f.file)}: ${f.reason}`).join('\n');
+
+    throw new Error(`StarAlignment registered 0 frames. See ${logPath}.\n${reasons}`);
+  }
+
+  const refStem = basename(refFile, extname(refFile));
+  const lnReference = alignedFiles.find((f) => basename(f).startsWith(refStem)) ?? alignedFiles[0];
   let xnmlFiles: string[] = [];
 
   if (params.useLocalNormalization && alignedFiles.length >= MIN_FRAMES_FOR_LIGHT_REJECTION) {
     const lnRes = await runLocalNormalize(bridge, {
       inputFiles: alignedFiles,
-      referenceFile: alignedFiles[0],
+      referenceFile: lnReference,
       outputDir: params.alignedDir,
       scale: params.localNormalizationScale,
     });
@@ -775,7 +878,9 @@ export async function runAlignAndIntegrate(
   }
 
   const drizzleFiles = params.generateDrizzleData
-    ? await collectFilesByExtension(params.alignedDir, '.xdrz')
+    ? alignedFiles
+        .map((framePath) => replaceExtension(framePath, '.xdrz'))
+        .filter((drzPath) => existsSync(drzPath))
     : [];
 
   const integrationRows = alignedFiles.map((framePath) => {
@@ -855,6 +960,8 @@ export async function runAlignAndIntegrate(
   return {
     referenceFile: refFile,
     alignedFiles,
+    failedFrames,
+    starAlignmentLogPath: logPath,
     drizzleFiles,
     xnmlFiles,
     masterOutputPath: params.masterOutputPath,
@@ -1204,6 +1311,34 @@ export function registerPreprocessingTools(server: McpServer, bridge: BridgeClie
         .max(MAX_LN_SCALE)
         .default(DEFAULT_LN_SCALE)
         .describe('Scale for LocalNormalization when enabled'),
+      noiseReductionFilterRadius: z
+        .number()
+        .int()
+        .min(0)
+        .max(MAX_STAR_NOISE_REDUCTION_RADIUS)
+        .optional()
+        .describe(
+          'StarAlignment star detection noise reduction radius (PixInsight default 0). Use 2-3 for noisy DSLR/OSC frames that fail with few star pair matches.'
+        ),
+      sensitivity: z
+        .number()
+        .min(0)
+        .max(1)
+        .optional()
+        .describe('StarAlignment star detection sensitivity (PixInsight default 0.5)'),
+      structureLayers: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_STAR_STRUCTURE_LAYERS)
+        .optional()
+        .describe('StarAlignment star detection structure layers (PixInsight default 5)'),
+      ransacTolerance: z
+        .number()
+        .min(MIN_RANSAC_TOLERANCE)
+        .max(MAX_RANSAC_TOLERANCE)
+        .optional()
+        .describe('StarAlignment RANSAC tolerance in pixels (PixInsight default 1.9)'),
     },
     async (params) => {
       try {
@@ -1217,10 +1352,16 @@ export function registerPreprocessingTools(server: McpServer, bridge: BridgeClie
           ...params,
           inputFiles: files,
         });
+        const failedLines = res.failedFrames.map((f) => `  - ${basename(f.file)}: ${f.reason}`);
+        const failedSection =
+          failedLines.length > 0
+            ? `\n${failedLines.length} frame(s) failed to register (log: ${res.starAlignmentLogPath}):\n${failedLines.join('\n')}`
+            : '';
 
         return okText(
-          `Aligned ${res.alignedFiles.length} frame(s) against ${basename(res.referenceFile)} ` +
-            `(LN=${res.xnmlFiles.length}, drizzle=${res.drizzleFiles.length}) -> ${res.masterOutputPath}`
+          `Aligned ${res.alignedFiles.length} of ${files.length} frame(s) against ${basename(res.referenceFile)} ` +
+            `(LN=${res.xnmlFiles.length}, drizzle=${res.drizzleFiles.length}) -> ${res.masterOutputPath}` +
+            failedSection
         );
       } catch (err) {
         return errText(getErrorMessage(err));

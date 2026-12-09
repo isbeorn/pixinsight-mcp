@@ -13,6 +13,7 @@ import {
   pjsrRequireProcess,
   pjsrRequireView,
 } from '../pjsr-helpers/builders.js';
+import { type SpectrumKind, resolveSpectrum } from '../pjsr-helpers/spectrum-database.js';
 import { errText, getErrorMessage, okText } from './common.js';
 
 const LONG_PROCESS_TIMEOUT_MS = 900_000;
@@ -727,6 +728,26 @@ export async function execStretch(
   return consoleOutput;
 }
 
+/**
+ * Builds the PJSR lines that set a spectrum name and its curve data together.
+ */
+async function buildSpectrumAssignment(
+  bridge: BridgeClient,
+  kind: SpectrumKind,
+  name: string | undefined,
+  nameParameter: string,
+  curveParameter: string
+): Promise<string> {
+  if (!name) {
+    return '';
+  }
+
+  const entry = await resolveSpectrum(bridge.getConfig().pixinsightPath, kind, name);
+
+  return `P.${nameParameter} = ${jsStr(entry.name)};
+            P.${curveParameter} = ${jsStr(entry.data)};`;
+}
+
 export function registerProcessingTools(server: McpServer, bridge: BridgeClient): void {
   server.tool(
     'remove_gradient',
@@ -991,7 +1012,7 @@ export function registerProcessingTools(server: McpServer, bridge: BridgeClient)
 
   server.tool(
     'flux_calibrate',
-    'Run SpectrophotometricFluxCalibration (SPFC) on a plate-solved linear view using local Gaia DR3/SP data. Required before MultiscaleGradientCorrection (MGC) with MARS.',
+    'Run SpectrophotometricFluxCalibration (SPFC) on a plate-solved linear view using local Gaia DR3/SP data. Filter and QE names are resolved to curve data from the PixInsight filters.xspd database. Required before MultiscaleGradientCorrection (MGC) with MARS.',
     {
       viewId: z.string().describe('Open plate-solved linear view ID'),
       narrowbandMode: z
@@ -1020,6 +1041,41 @@ export function registerProcessingTools(server: McpServer, bridge: BridgeClient)
     },
     async (params) => {
       try {
+        const grayAssignment = await buildSpectrumAssignment(
+          bridge,
+          'filter',
+          params.grayFilterName,
+          'grayFilterName',
+          'grayFilterTrCurve'
+        );
+        const redAssignment = await buildSpectrumAssignment(
+          bridge,
+          'filter',
+          params.redFilterName,
+          'redFilterName',
+          'redFilterTrCurve'
+        );
+        const greenAssignment = await buildSpectrumAssignment(
+          bridge,
+          'filter',
+          params.greenFilterName,
+          'greenFilterName',
+          'greenFilterTrCurve'
+        );
+        const blueAssignment = await buildSpectrumAssignment(
+          bridge,
+          'filter',
+          params.blueFilterName,
+          'blueFilterName',
+          'blueFilterTrCurve'
+        );
+        const qeAssignment = await buildSpectrumAssignment(
+          bridge,
+          'filter',
+          params.qeCurveName,
+          'deviceQECurveName',
+          'deviceQECurve'
+        );
         const code = `
           (function() {
             ${pjsrRequireProcess('SpectrophotometricFluxCalibration')}
@@ -1029,11 +1085,11 @@ export function registerProcessingTools(server: McpServer, bridge: BridgeClient)
             }
             var P = new SpectrophotometricFluxCalibration;
             P.narrowbandMode = ${params.narrowbandMode ? 'true' : 'false'};
-            ${params.grayFilterName ? `P.grayFilterName = ${jsStr(params.grayFilterName)};` : ''}
-            ${params.redFilterName ? `P.redFilterName = ${jsStr(params.redFilterName)};` : ''}
-            ${params.greenFilterName ? `P.greenFilterName = ${jsStr(params.greenFilterName)};` : ''}
-            ${params.blueFilterName ? `P.blueFilterName = ${jsStr(params.blueFilterName)};` : ''}
-            ${params.qeCurveName ? `P.deviceQECurveName = ${jsStr(params.qeCurveName)};` : ''}
+            ${grayAssignment}
+            ${redAssignment}
+            ${greenAssignment}
+            ${blueAssignment}
+            ${qeAssignment}
             ${params.grayFilterWavelength !== undefined ? `P.grayFilterWavelength = ${params.grayFilterWavelength};` : ''}
             ${params.grayFilterBandwidth !== undefined ? `P.grayFilterBandwidth = ${params.grayFilterBandwidth};` : ''}
             P.generateGraphs = ${params.generateGraphs ? 'true' : 'false'};
@@ -1041,11 +1097,20 @@ export function registerProcessingTools(server: McpServer, bridge: BridgeClient)
             if (ok === false) {
               throw new Error('SpectrophotometricFluxCalibration returned false on ' + v.id + '. Verify local Gaia DR3/SP database is configured in PixInsight.');
             }
+            // SPFC stores its result as view properties; the process instance fields stay empty.
+            function spfcProperty(id) {
+              var value = v.propertyValue('PCL:SPFC:' + id);
+              if (value === undefined || value === null) return null;
+              return (typeof value === 'object' && value.length !== undefined)
+                ? Array.prototype.slice.call(value)
+                : value;
+            }
             return JSON.stringify({
               viewId: v.id,
               narrowbandMode: P.narrowbandMode,
-              isValid: P.isValid,
-              channelData: P.channelData
+              scaleFactors: spfcProperty('ScaleFactors'),
+              starCounts: spfcProperty('Counts'),
+              sigmas: spfcProperty('Sigmas')
             });
           })();
         `;
@@ -1107,18 +1172,54 @@ export function registerProcessingTools(server: McpServer, bridge: BridgeClient)
             if (ok === false) throw new Error('PhotometricColorCalibration returned false.');
           `;
         } else {
+          const whiteAssignment = await buildSpectrumAssignment(
+            bridge,
+            'whiteReference',
+            params.whiteReference,
+            'whiteReferenceName',
+            'whiteReferenceSpectrum'
+          );
+          const qeAssignment = await buildSpectrumAssignment(
+            bridge,
+            'filter',
+            params.qeCurve,
+            'deviceQECurveName',
+            'deviceQECurve'
+          );
+          const redAssignment = await buildSpectrumAssignment(
+            bridge,
+            'filter',
+            params.redFilter,
+            'redFilterName',
+            'redFilterTrCurve'
+          );
+          const greenAssignment = await buildSpectrumAssignment(
+            bridge,
+            'filter',
+            params.greenFilter,
+            'greenFilterName',
+            'greenFilterTrCurve'
+          );
+          const blueAssignment = await buildSpectrumAssignment(
+            bridge,
+            'filter',
+            params.blueFilter,
+            'blueFilterName',
+            'blueFilterTrCurve'
+          );
+
           opCode = `
             ${pjsrRequireProcess('SpectrophotometricColorCalibration')}
             if (!v.window.hasAstrometricSolution) {
               throw new Error('SPCC requires an astrometric solution. Run plate_solve first.');
             }
             var P = new SpectrophotometricColorCalibration;
-            P.whiteReferenceName = ${jsStr(params.whiteReference)};
-            P.backgroundNeutralization = ${params.backgroundNeutralization ? 'true' : 'false'};
-            ${params.qeCurve ? `P.qeCurveName = ${jsStr(params.qeCurve)};` : ''}
-            ${params.redFilter ? `P.redFilterName = ${jsStr(params.redFilter)};` : ''}
-            ${params.greenFilter ? `P.greenFilterName = ${jsStr(params.greenFilter)};` : ''}
-            ${params.blueFilter ? `P.blueFilterName = ${jsStr(params.blueFilter)};` : ''}
+            ${whiteAssignment}
+            P.neutralizeBackground = ${params.backgroundNeutralization ? 'true' : 'false'};
+            ${qeAssignment}
+            ${redAssignment}
+            ${greenAssignment}
+            ${blueAssignment}
             var ok = P.executeOn(v);
             if (ok === false) {
               // PI 1.9.5 can require regenerating WCS metadata after gradient correction.

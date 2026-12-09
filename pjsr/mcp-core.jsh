@@ -327,10 +327,60 @@ function handleDescribeProcess( command ) {
    };
 }
 
+var CONSOLE_DIAGNOSTIC_MAX_LINES = 12;
+
+function beginConsoleCapture() {
+   try {
+      console.beginLog();
+      return true;
+   } catch ( e ) {
+      return false;
+   }
+}
+
+function endConsoleCapture( capturing ) {
+   if ( !capturing ) {
+      return "";
+   }
+   try {
+      return String( console.endLog().toString() );
+   } catch ( e ) {
+      // A script that ran its own beginLog()/endLog() pair already closed the log.
+      return "";
+   }
+}
+
+// Processes report why they fail (missing catalog, bad filter name, too few
+// stars) only in the console, so keep the warning and error lines for the caller.
+function extractConsoleDiagnostics( log ) {
+   if ( !log ) {
+      return "";
+   }
+   var lines = log.split( "\n" );
+   var picked = [];
+   for ( var i = 0; i < lines.length; ++i ) {
+      var line = lines[i].replace( /^\[[^\]]*\]\s*/, "" ).trim();
+      if ( line.indexOf( "**" ) === 0 && picked.indexOf( line ) < 0 ) {
+         picked.push( line );
+      }
+   }
+   if ( picked.length === 0 ) {
+      for ( var j = lines.length - 1; j >= 0 && picked.length < CONSOLE_DIAGNOSTIC_MAX_LINES; --j ) {
+         var tail = lines[j].replace( /^\[[^\]]*\]\s*/, "" ).trim();
+         if ( tail.length > 0 ) {
+            picked.unshift( tail );
+         }
+      }
+   }
+   return picked.slice( -CONSOLE_DIAGNOSTIC_MAX_LINES ).join( " / " );
+}
+
 function handleRunScript( command ) {
    var code = v8CompatCode( command.parameters.code || "" );
+   var capturing = beginConsoleCapture();
    try {
       var result = eval( code );
+      endConsoleCapture( capturing );
       return {
          status: "success",
          outputs: {
@@ -339,9 +389,13 @@ function handleRunScript( command ) {
          message: "Script executed"
       };
    } catch ( e ) {
+      var diagnostics = extractConsoleDiagnostics( endConsoleCapture( capturing ) );
       var msg = (e && e.message !== undefined) ? e.message : String( e );
       if ( e && e.stack && String( e.stack ).indexOf( msg ) < 0 ) {
          msg += " | " + String( e.stack ).split( "\n" ).slice( 0, 3 ).join( " / " );
+      }
+      if ( diagnostics.length > 0 ) {
+         msg += " | PixInsight console: " + diagnostics;
       }
       throw new Error( "PJSR error: " + msg );
    }
