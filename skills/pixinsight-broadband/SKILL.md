@@ -23,9 +23,9 @@ Broadband Progress:
 - [ ] Phase 1: Capability check, dataset scan & target class selection
 - [ ] Phase 2: Calibration, subframe grading & 2x (or CFA) Drizzle stack
 - [ ] Phase 3: Linear crop, gradient removal, BXT Correct-Only -> SPCC -> BXT Sharpen & 1.0x resample
-- [ ] Phase 4: SNR-aware linear NXT, color-preserving initial stretch & StarNet2 unscreen
-- [ ] Phase 5: Starless stretch, non-linear LRGB / HaRGB combine & masked color balance
-- [ ] Phase 6: Target-matched detail (core HDR or silky anti-crunch), sky cleanup & NXT v3
+- [ ] Phase 4: Single linear NXT, restrained direct stretch & optional star separation
+- [ ] Phase 5: Optional LRGB / HaRGB combine & smooth luminance-masked color
+- [ ] Phase 6: Restrained detail, sky chroma neutralization & chroma-only finish
 - [ ] Phase 7: SPCC star polish, protected-screen reblend, 1:1 QA & history sidecar
 ```
 
@@ -48,35 +48,34 @@ Follow exact settings in [reference/preprocessing-broadband.md](reference/prepro
 
 1. Open masters (`OSC`, or `L`, `R`, `G`, `B`, optional `Ha`). If starting from pre-integrated stacks, run `align_masters` onto `L` (or `R`) first.
 2. Run synchronized `crop_image` across all views to remove dithering/registration edges.
-3. Combine linear `R`, `G`, `B` via `combine_channels` (`mode: "rgb"`) for mono LRGB.
-4. Remove linear gradients with `remove_gradient` (`method: "gc"` for isolated galaxies; sparse `method: "dbe"` or degree-1 `abe` for wide IFN/dark dust so real dust is not subtracted).
+3. Combine linear `R`, `G`, `B` via `combine_channels` (`mode: "rgb"`) **before** gradient removal on mono RGB/LRGB. Never run `GradientCorrection` on separate `R`, `G`, `B` channels before combining, which introduces channel-mismatched radial color ripples.
+4. Remove linear gradients on the combined `RGB`/`OSC` (and real `L` if present) with smooth `remove_gradient` using edge-pinned, star-free `method: "dbe"` (perimeter samples at `0.006..0.994` to avoid border spline extrapolation, nudged off bright stars and target galaxies), or `method: "gc"` only when verified free of radial color rings.
 5. Run linear deconvolution and photometric color calibration in exact order:
-   - `run_bxt` (`correctOnly: true`) on `RGB`/`OSC` (and `L`).
-   - `plate_solve` + `color_calibrate` (`method: "spcc"`, `whiteReference: "Average Spiral Galaxy"`, `backgroundNeutralization: true`) on `RGB`/`OSC`.
-   - `run_bxt` (`correctOnly: false`, `sharpenStars: 0.25`, `sharpenNonstellar: 0.40-0.50`, `adjustStarHalos: -0.10`) on `RGB`/`OSC` and `L`.
+   - `run_bxt` (`correctOnly: true`) on `RGB`/`OSC` (and real `L` if present).
+   - `plate_solve` + `color_calibrate` (`method: "spcc"`, `whiteReference: "Average Spiral Galaxy"`, `backgroundNeutralization: true`), or native `BackgroundNeutralization` + `ColorCalibration` (`structureDetection: true`) if plate solve cannot reach Gaia catalogs.
+   - `run_bxt` (`correctOnly: false`, `sharpenStars: 0.20-0.25`, `sharpenNonstellar: 0.35-0.45`, `adjustStarHalos: -0.05 to -0.10`) on `RGB`/`OSC` and real `L`.
 6. If `2x` drizzled, downsample to exact `1.0x` via `resample_image` (`method: "integer_downsample"`, `factor: 2`, `downsamplingMode: "Average"`) and save linear checkpoints.
 
-### Phase 4: Linear NXT, Color-Preserving Stretch & StarNet2
+### Phase 4: Single Linear NXT, Restrained Stretch & Optional Star Separation
 
 Follow [reference/color-and-stretching.md](reference/color-and-stretching.md):
 
-1. Apply SNR-aware linear `run_nxt` (`L`: `0.35-0.45`, `RGB`/`OSC`: `0.45-0.55`, `detail: 0.08-0.12`).
-2. Apply an early color-preserving stretch on `RGB`/`OSC` (`stretch_image`, `method: "arcsinh"`, `arcsinhFactor: 15-25`, followed by gentle `ghs` to `median ~ 0.10`) to lock in star and galaxy core hues; stretch `L` gently with `ghs` to `median ~ 0.10`.
-3. Run `extract_stars` (`mode: "starnet2"`, **`linearData: false`** so `unscreen: true`) on `RGB`/`OSC` (and `L` if Mono LRGB). Preserve the extracted SPCC RGB stars view for Phase 7.
+1. Apply **one** clean standard linear `run_nxt` pass (`denoise: 0.65-0.75`, `detail: 0.12-0.18`, `iterations: 1`, without frequency split) while linear so photon noise cleans smoothly without mottled "worm" artifacts.
+2. **Do not synthesize a fake `L` from pure RGB** for `LRGBCombination` when no dedicated Luminance filter exists—stretching a synthetic `L` adds noise without adding SNR.
+3. Stretch directly with restrained `stretch_image` (`ghs` + gentle `ArcsinhStretch` `stretch: 4-8`, `protectHighlights: true` + `ghs` with `ghsHP: 0.75-0.85`), landing sky median directly at `0.08-0.11` with sky `MAD <= 0.015`. Never overshoot sky median to `0.18+` and crush it back with steep curves.
+4. **Star separation policy:** On crowded starfields (Milky Way nebulae), extract stars with `StarXTerminator` (`unscreen: true`) or `StarNet2` (`linearData: false`). On sparse wide-field galaxies (e.g., M101), **prefer direct stars-included GHS with highlight protection (`HP: 0.75-0.82`)** unless `StarXTerminator` is verified clean—`StarNet2` frequently leaves round star-halo ghosts and chews up compact H-II knots in spiral arms.
 
-### Phase 5: Starless Stretch, LRGB / HaRGB Combine & Color
+### Phase 5: Optional LRGB / HaRGB Combine & Masked Color
 
-1. Apply secondary starless `stretch_image` (`method: "ghs"`) on starless `RGB` (modest, color-rich) and starless `L` (deeper, `ghsHP: 0.78-0.88` to protect galaxy cores).
-2. Run smooth starless `remove_gradient` (`method: "dbe"`, `dbeSmoothing: 0.85`) if localized corner gradients remain.
-3. For Mono LRGB, fold starless `L` into starless `RGB` via `combine_channels` (`mode: "lrgb"`, `lightnessWeight: 0.45-0.50`, `saturationWeight: 0.42-0.48`).
-4. For HaLRGB, subtract scaled Red continuum from starless `Ha` (`run_pixelmath`) and inject via `combine_channels` (`mode: "hargb"`, `haStrength: 0.30-0.50`).
-5. Apply subtle `remove_green_cast` (`amount: 0.30-0.50`) if any green tint remains, then attach a strict background-zeroed `RangeSelection` mask (`lowLimit - fuzziness > skyMedian`) before `color_saturation` or `apply_curves` (`saturation`).
+1. Only if dedicated `L` frames exist, stretch starless `L` gently (`ghsHP: 0.78-0.88`, `MAD <= 0.015`) and fold into `RGB` via `combine_channels` (`mode: "lrgb"`, `lightnessWeight: 0.45-0.50`, `saturationWeight: 0.42-0.48`).
+2. For HaLRGB, subtract scaled Red continuum from `Ha` (`run_pixelmath`) and inject via `combine_channels` (`mode: "hargb"`, `haStrength: 0.30-0.50`).
+3. Apply subtle `remove_green_cast` (`amount: 0.30-0.45`) if any green tint remains, then attach a **smooth, blur-feathered `Luminance` mask** (sky floor zeroed smoothly—avoid sharp `RangeSelection` cuts that ring companion galaxies) before `color_saturation` or `apply_curves` (`saturation`).
 
-### Phase 6: Target-Matched Detail, Sky Cleanup & NXT v3
+### Phase 6: Restrained Detail, Sky Chroma & Finishing
 
-1. **Galaxies:** Use a tight bright-core mask (`lowLimit: 0.38`, `blurSigma: 18`) for `HDRMT` (`5-6` layers, `50-65%` blend) + moderate `LHE` (`r=96-144`, `0.15-0.20`).
-2. **Reflection / Dark Dust / IFN (anti-crunch):** Skip `HDRMT` and fine `LHE`; use at most one light broad `LHE` (`r=220`, `contrastLimit: 1.35`, `amount: 0.12`).
-3. Invert the nebula/galaxy mask to gently neutralize background sky chroma (`apply_curves`, `channel: "saturation"`), remove mask, shape final contrast with an **RGB (`K`)** curve (never RGB coordinates on CIE `L*`), and finish with 2-iteration NXT v3 (`enableColorSeparation: true`, `enableFrequencySeparation: true`, `denoiseColor: 0.95`, `denoiseIntensityLowFreq: 0.25-0.30`).
+1. **Avoid over-processing and mottling:** Do **not** stack multiple `NXT` passes or apply `LHE` to delicate galaxy arms. Reserve tight-core `HDRMT` (`5-6` layers, `25-40%` blend) only if the nucleus approaches clipping.
+2. Invert the smooth luminance mask to gently neutralize faint residual sky chroma (`apply_curves`, `channel: "saturation"`), remove mask, and shape final contrast gently with an **RGB (`K`)** curve (never RGB coordinates on CIE `L*`).
+3. If any residual color speckle remains after stretching, apply at most **one** chroma-only `run_nxt` finish (`enableColorSeparation: true`, `enableFrequencySeparation: false`, `denoiseColor: 0.60-0.70`, `denoiseIntensity: 0.08-0.12`, `iterations: 1`).
 
 ### Phase 7: Star Polish, Reblend & 1:1 QA
 
