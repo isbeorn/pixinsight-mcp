@@ -10,8 +10,11 @@ import { toPjsrPath } from '../bridge/platform.js';
 import {
   jsStr,
   pjsrAutoStfSnippet,
+  pjsrCopyAstrometry,
+  pjsrCreateWindowFromImage,
   pjsrRequireProcess,
   pjsrRequireView,
+  pjsrUndoNoSwapExpr,
 } from '../pjsr-helpers/builders.js';
 import { type SpectrumKind, resolveSpectrum } from '../pjsr-helpers/spectrum-database.js';
 import { errText, getErrorMessage, okText } from './common.js';
@@ -620,6 +623,74 @@ export async function execLinearFit(
   const { consoleOutput } = await bridge.executePjsr(code);
 
   return consoleOutput;
+}
+
+export interface LrgbCombineParams {
+  lViewId: string;
+  rgbViewId: string;
+  lightnessWeight: number;
+  saturationWeight: number;
+  outputViewId?: string;
+}
+
+/**
+ * LRGBCombination always writes into the view it executes on, so an output view
+ * is a copy of the RGB view (pixels, keywords, astrometry) made before the combine.
+ */
+export function buildLrgbCombineCode(params: LrgbCombineParams): string {
+  const outputViewId =
+    params.outputViewId && params.outputViewId !== params.rgbViewId
+      ? params.outputViewId
+      : undefined;
+  const copySnippet = outputViewId
+    ? `
+      var existing = ImageWindow.windowById(${jsStr(outputViewId)});
+      if (existing && !existing.isNull) {
+        throw new Error('Output view ID already exists: ' + ${jsStr(outputViewId)});
+      }
+      var srcImg = rgbV.image;
+      ${pjsrCreateWindowFromImage('outW', 'srcImg', jsStr(outputViewId))}
+      outW.mainView.beginProcess(${pjsrUndoNoSwapExpr()});
+      outW.mainView.image.assign(srcImg);
+      outW.mainView.endProcess();
+      try { outW.keywords = rgbV.window.keywords; } catch (eK) {}
+      ${pjsrCopyAstrometry('outW', 'rgbV.window')}
+      outW.show();
+      targetV = outW.mainView;
+    `
+    : '';
+
+  return `
+    (function() {
+      ${pjsrRequireView('lV', params.lViewId)}
+      ${pjsrRequireView('rgbV', params.rgbViewId)}
+      var targetV = rgbV;
+      var outW = null;
+      ${copySnippet}
+      var P = new LRGBCombination;
+      P.channels = [
+        [false, '', 1.0],
+        [false, '', 1.0],
+        [false, '', 1.0],
+        [true, lV.id, 1.0]
+      ];
+      P.mL = ${params.lightnessWeight};
+      P.mc = ${params.saturationWeight};
+      P.noiseReduction = true;
+      P.inheritAstrometricSolution = true;
+      var ok = P.executeOn(targetV);
+      if (ok === false) {
+        if (outW !== null) {
+          outW.forceClose();
+        }
+        throw new Error('LRGBCombination failed.');
+      }
+      if (outW !== null) {
+        return 'Combined L (' + lV.id + ') and ' + rgbV.id + ' -> ' + targetV.id;
+      }
+      return 'Combined L (' + lV.id + ') into ' + rgbV.id;
+    })();
+  `;
 }
 
 export async function execColorSaturation(
@@ -1796,26 +1867,13 @@ export function registerProcessingTools(server: McpServer, bridge: BridgeClient)
             return errText("lViewId and rgbViewId are required for mode='lrgb'.");
           }
 
-          code = `
-            (function() {
-              ${pjsrRequireView('lV', params.lViewId)}
-              ${pjsrRequireView('rgbV', params.rgbViewId)}
-              var P = new LRGBCombination;
-              P.channels = [
-                [false, '', 1.0],
-                [false, '', 1.0],
-                [false, '', 1.0],
-                [true, lV.id, 1.0]
-              ];
-              P.mL = ${params.lightnessWeight};
-              P.mc = ${params.saturationWeight};
-              P.noiseReduction = true;
-              P.inheritAstrometricSolution = true;
-              var ok = P.executeOn(rgbV);
-              if (ok === false) throw new Error('LRGBCombination failed.');
-              return 'Combined L (' + lV.id + ') into ' + rgbV.id;
-            })();
-          `;
+          code = buildLrgbCombineCode({
+            lViewId: params.lViewId,
+            rgbViewId: params.rgbViewId,
+            lightnessWeight: params.lightnessWeight,
+            saturationWeight: params.saturationWeight,
+            outputViewId: params.outputViewId,
+          });
         } else if (params.mode === 'hargb') {
           if (!params.rgbViewId || !params.haViewId) {
             return errText("rgbViewId and haViewId are required for mode='hargb'.");

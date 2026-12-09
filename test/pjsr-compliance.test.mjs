@@ -12,6 +12,7 @@ import {
   pjsrUndoNoSwapExpr,
 } from '../build/pjsr-helpers/builders.js';
 import {
+  buildLrgbCombineCode,
   execBxt,
   execColorSaturation,
   execCrop,
@@ -88,6 +89,35 @@ test('PJSR helpers enforce V8 null safety, File.exists guards, and UndoFlag enum
 
   const astroSnippet = pjsrCopyAstrometry('dst', 'src');
   assert.ok(astroSnippet.includes('regenerateAstrometricSolution'));
+});
+
+test('LRGB combine writes into a copy when outputViewId is set', () => {
+  const weights = { lightnessWeight: 0.48, saturationWeight: 0.45 };
+
+  const copyCode = buildLrgbCombineCode({
+    lViewId: 'M33_L',
+    rgbViewId: 'M33_RGB',
+    outputViewId: 'M33_LRGB',
+    ...weights,
+  });
+  assert.ok(copyCode.includes("ImageWindow.windowById('M33_LRGB')"), 'Must refuse an existing output ID');
+  assert.ok(copyCode.includes('outW.mainView.image.assign(srcImg)'), 'Must copy RGB pixels into the output window');
+  assert.ok(copyCode.includes('copyAstrometricSolution'), 'Must keep the plate solution on the output view');
+  assert.ok(copyCode.includes('P.executeOn(targetV)'));
+  assert.ok(copyCode.includes('targetV = outW.mainView'), 'LRGBCombination must run on the copy, not on rgbViewId');
+  assert.ok(copyCode.includes('P.mL = 0.48'));
+  assert.ok(copyCode.includes('P.mc = 0.45'));
+
+  const inPlaceCode = buildLrgbCombineCode({ lViewId: 'M33_L', rgbViewId: 'M33_RGB', ...weights });
+  assert.ok(!inPlaceCode.includes('new ImageWindow'), 'Without outputViewId the combine stays in place');
+
+  const sameIdCode = buildLrgbCombineCode({
+    lViewId: 'M33_L',
+    rgbViewId: 'M33_RGB',
+    outputViewId: 'M33_RGB',
+    ...weights,
+  });
+  assert.ok(!sameIdCode.includes('new ImageWindow'), 'outputViewId equal to rgbViewId means in place');
 });
 
 test('execBxt and execGradientRemoval emit verified PI 1.9.5+ PJSR properties', async () => {
