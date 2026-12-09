@@ -533,7 +533,8 @@ def render_annotated_image(spec_path: Path):
                 )
 
         # Inset top caption header strip (translucent matte gradient bar inside top of inset)
-        header_h = int(round((124 if inset.get("detail") else 92) * scale * ss))
+        header_lines = 92 + (32 if inset.get("detail") else 0) + (27 if inset.get("note") else 0)
+        header_h = int(round(header_lines * scale * ss))
         draw.rectangle([tx0, ty0, tx1, ty0 + header_h], fill=(6, 10, 16, 190))
         draw.line([(tx0, ty0 + header_h), (tx1, ty0 + header_h)], fill=hex_to_rgba(accent, 95), width=max(1, int(round(1.5 * scale * ss))))
 
@@ -547,6 +548,10 @@ def render_annotated_image(spec_path: Path):
             hy += 27 * scale * ss
         if inset.get("detail"):
             draw.text((hx, hy), inset["detail"], font=fonts["inset_sub"], fill=hex_to_rgba("#A9B8CC", 215), anchor="la")
+            hy += 27 * scale * ss
+        if inset.get("note"):
+            note_col = hex_to_rgba(inset.get("noteColor", "#A9B8CC"), 225)
+            draw.text((hx, hy), inset["note"], font=fonts["inset_sub"], fill=note_col, anchor="la")
 
         # Inset internal angular scale bar at bottom-right of inset
         if inset.get("scaleBarArcmin") and spec.get("wcs", {}).get("pixelScaleArcsec"):

@@ -111,3 +111,7 @@ Given 3+ anchor pairs `(x_i, y_i) <-> (RA_i, Dec_i)` around tangent point `(RA_0
   ]
 }
 ```
+
+The inset header can take an optional fourth line, `note` (colour `noteColor`, default `#A9B8CC`). Use it to explain a marker in words, for example a second object that falls in the same pixel as the hero marker. Do not add a free-floating label with a leader line for such an object: the reader cannot tell which end of the line marks the position.
+
+Put the author credit as the last `plate.lines` entry (`Image: <name>`). Use the name the user gives for the credit; do not take it from git config or account data.
