@@ -352,6 +352,10 @@ function endConsoleCapture( capturing ) {
 
 // Processes report why they fail (missing catalog, bad filter name, too few
 // stars) only in the console, so keep the warning and error lines for the caller.
+function isConsoleSeparator( line ) {
+   return /^\*+$/.test( line );
+}
+
 function extractConsoleDiagnostics( log ) {
    if ( !log ) {
       return "";
@@ -360,6 +364,10 @@ function extractConsoleDiagnostics( log ) {
    var picked = [];
    for ( var i = 0; i < lines.length; ++i ) {
       var line = lines[i].replace( /^\[[^\]]*\]\s*/, "" ).trim();
+      // Separator lines made only of asterisks carry no diagnostic text.
+      if ( isConsoleSeparator( line ) ) {
+         continue;
+      }
       if ( line.indexOf( "**" ) === 0 && picked.indexOf( line ) < 0 ) {
          picked.push( line );
       }
@@ -367,7 +375,7 @@ function extractConsoleDiagnostics( log ) {
    if ( picked.length === 0 ) {
       for ( var j = lines.length - 1; j >= 0 && picked.length < CONSOLE_DIAGNOSTIC_MAX_LINES; --j ) {
          var tail = lines[j].replace( /^\[[^\]]*\]\s*/, "" ).trim();
-         if ( tail.length > 0 ) {
+         if ( tail.length > 0 && !isConsoleSeparator( tail ) ) {
             picked.unshift( tail );
          }
       }

@@ -48,6 +48,7 @@ test("MCP stdio server lists expected tools, prompts, and runs dry-run batch pla
       "run_script",
       "get_image_statistics",
       "export_preview",
+      "check_bayer_pattern",
       "inspect_fits_headers",
       "scan_raw_dataset",
       "integrate_calibration_master",

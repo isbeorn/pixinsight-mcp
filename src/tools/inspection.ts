@@ -24,6 +24,15 @@ const DEFAULT_TARGET_BACKGROUND = 0.25;
 const MIN_PREVIEW_DIMENSION = 256;
 const MAX_PREVIEW_DIMENSION = 4096;
 const DEFAULT_PREVIEW_DIMENSION = 1280;
+const DEFAULT_BAYER_REGION_SIZE = 256;
+const MIN_BAYER_REGION_SIZE = 64;
+const MAX_BAYER_REGION_SIZE = 1024;
+// A clean debayered stack measured up to |z| 7.5 (green diagonal only); CFA drizzle artifacts measured 16-40.
+const DEFAULT_BAYER_Z_THRESHOLD = 10;
+// Pixels brighter than this multiple of the region median (stars) are replaced by the median.
+const BAYER_BRIGHT_PIXEL_FACTOR = 3;
+const BAYER_BRIGHT_PIXEL_OFFSET = 0.01;
+const MAD_TO_SIGMA = 1.4826;
 
 export interface ExportPreviewParams {
   viewId: string;
@@ -275,6 +284,107 @@ export function registerInspectionTools(server: McpServer, bridge: BridgeClient)
             },
           ],
         };
+      } catch (err) {
+        return errText(getErrorMessage(err));
+      }
+    }
+  );
+
+  server.tool(
+    'check_bayer_pattern',
+    'Measure a residual Bayer (2x2 checkerboard) pattern in an OSC/DSLR image. For each channel in nine regions (corners, edge centres, centre) it projects the pixels onto the three period-2 patterns (columns, rows, diagonal) and returns z-scores against the local noise. CFA drizzle without enough dithering gives |z| above 10, often with red and blue of opposite sign at the frame edges. Isolated values of 5-8 in one channel are usually invisible; confirm with a 1:1 export_preview.',
+    {
+      viewId: z.string().describe('Open view ID (linear stack or stretched result)'),
+      regionSize: z
+        .number()
+        .int()
+        .min(MIN_BAYER_REGION_SIZE)
+        .max(MAX_BAYER_REGION_SIZE)
+        .default(DEFAULT_BAYER_REGION_SIZE)
+        .describe('Square region size in pixels (even values; default 256)'),
+      zThreshold: z
+        .number()
+        .positive()
+        .default(DEFAULT_BAYER_Z_THRESHOLD)
+        .describe('Report patternDetected when any |z| exceeds this value (default 10)'),
+    },
+    async ({ viewId, regionSize, zThreshold }) => {
+      const size = regionSize - (regionSize % 2);
+      const code = `
+        (function() {
+          ${pjsrRequireView('v', viewId)}
+          var img = v.image;
+          var S = Math.min(${size}, img.width - (img.width % 2), img.height - (img.height % 2));
+          var W = img.width, H = img.height;
+          var xs = [0, Math.floor((W - S) / 2), W - S];
+          var ys = [0, Math.floor((H - S) / 2), H - S];
+          var names = [['topLeft', 'top', 'topRight'], ['left', 'center', 'right'], ['bottomLeft', 'bottom', 'bottomRight']];
+          var buf = new Float32Array(S * S);
+          var regions = [];
+          var maxAbsZ = 0;
+          for (var ry = 0; ry < 3; ++ry) {
+            for (var rx = 0; rx < 3; ++rx) {
+              var x0 = xs[rx] - (xs[rx] % 2);
+              var y0 = ys[ry] - (ys[ry] % 2);
+              var channels = [];
+              for (var c = 0; c < img.numberOfChannels; ++c) {
+                img.getSamples(buf, new Rect(x0, y0, x0 + S, y0 + S), c);
+                var sorted = Array.prototype.slice.call(buf).sort(function(p, q) { return p - q; });
+                var med = sorted[sorted.length >> 1];
+                var limit = med * ${BAYER_BRIGHT_PIXEL_FACTOR} + ${BAYER_BRIGHT_PIXEL_OFFSET};
+                var sx = 0, sy = 0, sxy = 0;
+                for (var y = 0; y < S; ++y) {
+                  for (var x = 0; x < S; ++x) {
+                    var val = buf[y * S + x];
+                    if (val > limit) {
+                      val = med;
+                    }
+                    var px = (x & 1) ? -1 : 1;
+                    var py = (y & 1) ? -1 : 1;
+                    sx += px * val;
+                    sy += py * val;
+                    sxy += px * py * val;
+                  }
+                }
+                var diffs = [];
+                for (var y2 = 0; y2 < S; ++y2) {
+                  for (var x2 = 0; x2 + 2 < S; x2 += 2) {
+                    var a = Math.min(buf[y2 * S + x2], limit);
+                    var b = Math.min(buf[y2 * S + x2 + 2], limit);
+                    diffs.push(Math.abs(a - b));
+                  }
+                }
+                diffs.sort(function(p, q) { return p - q; });
+                var sigma = diffs[diffs.length >> 1] * ${MAD_TO_SIGMA} / Math.SQRT2;
+                var n = S * S;
+                var se = sigma > 0 ? sigma / Math.sqrt(n) : 0;
+                var z = se > 0 ? [sx / n / se, sy / n / se, sxy / n / se] : [0, 0, 0];
+                for (var k = 0; k < 3; ++k) {
+                  maxAbsZ = Math.max(maxAbsZ, Math.abs(z[k]));
+                }
+                channels.push({ zColumns: +z[0].toFixed(1), zRows: +z[1].toFixed(1), zDiagonal: +z[2].toFixed(1) });
+              }
+              regions.push({ region: names[ry][rx], x: x0, y: y0, size: S, channels: channels });
+            }
+          }
+          return JSON.stringify({ viewId: v.id, maxAbsZ: +maxAbsZ.toFixed(1), regions: regions });
+        })();
+      `;
+
+      try {
+        const { parsed } = await bridge.executePjsr<{
+          viewId: string;
+          maxAbsZ: number;
+          regions: unknown[];
+        }>(code);
+
+        if (!parsed) {
+          return errText('check_bayer_pattern returned no result.');
+        }
+
+        const result = { ...parsed, zThreshold, patternDetected: parsed.maxAbsZ > zThreshold };
+
+        return okText(JSON.stringify(result, null, 2));
       } catch (err) {
         return errText(getErrorMessage(err));
       }

@@ -101,7 +101,7 @@ export async function execCleanStarColor(
 export function registerMaskAndStarTools(server: McpServer, bridge: BridgeClient): void {
   server.tool(
     'create_mask',
-    'Create a mask from an open image: luminance (CIE L*), range selection, or native StarMask. Supports optional Gaussian blur, gamma compression (protects galaxy cores during LHE/HDRMT), and inversion.',
+    'Create a mask from an open image: luminance (CIE L*), range selection, or native StarMask. Supports optional Gaussian blur, gamma compression (protects galaxy cores during LHE/HDRMT), and inversion. A luminance mask is the raw L* channel: lowLimit, highLimit and fuzziness do not apply, so a stretched sky keeps a weight of about 0.3-0.4. Use maskType "range" for a mask with a zeroed sky.',
     {
       sourceViewId: z.string().describe('Source view ID to derive the mask from'),
       maskType: z.enum(['luminance', 'range', 'starmask']).describe('Type of mask to create'),
