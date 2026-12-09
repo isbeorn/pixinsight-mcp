@@ -61,6 +61,7 @@ test("MCP stdio server lists expected tools, prompts, and runs dry-run batch pla
       "drizzle_integrate",
       "remove_gradient",
       "plate_solve",
+      "flux_calibrate",
       "color_calibrate",
       "run_bxt",
       "run_nxt",

@@ -3,6 +3,11 @@ import { z } from 'zod';
 
 import type { BridgeClient } from '../bridge/client.js';
 import {
+  checkMarsCoverage,
+  readPixInsightDatabaseSettings,
+} from '../bridge/pixinsight-settings.js';
+import { toPjsrPath } from '../bridge/platform.js';
+import {
   jsStr,
   pjsrAutoStfSnippet,
   pjsrRequireProcess,
@@ -16,7 +21,9 @@ const SOLVE_TIMEOUT_MS = 300_000;
 
 const DEFAULT_GC_SCALE = 5;
 const DEFAULT_GC_SMOOTHNESS = 0.4;
-const DEFAULT_MGC_SCALE = 1024;
+const DEFAULT_MGC_SCALE = 384;
+const DEFAULT_MGC_STRUCTURE_SEPARATION = 3;
+const DEFAULT_MGC_SMOOTHNESS = 1.0;
 const DEFAULT_ABE_DEGREE = 2;
 const MAX_ABE_DEGREE = 6;
 const ABE_CORRECTION_SUBTRACT = 1;
@@ -30,8 +37,9 @@ const MAX_DBE_RADIUS = 150;
 const DEFAULT_DBE_EXCLUDE_RX = 0.27;
 const DEFAULT_DBE_EXCLUDE_RY = 0.34;
 const DEFAULT_DBE_AXIAL_COUNT = 6;
-const DBE_SAMPLE_GRID_X = [0.04, 0.22, 0.4, 0.58, 0.78, 0.96];
-const DBE_SAMPLE_GRID_Y = [0.04, 0.28, 0.5, 0.74, 0.96];
+const DBE_SAMPLE_GRID_X = [0.006, 0.14, 0.3, 0.5, 0.7, 0.86, 0.994];
+const DBE_SAMPLE_GRID_Y = [0.008, 0.22, 0.5, 0.78, 0.992];
+const HARVARD_VIZIER_SERVER = 'https://vizier.cfa.harvard.edu/';
 
 const DEFAULT_BXT_SHARPEN_STARS = 0.25;
 const DEFAULT_BXT_SHARPEN_NONSTELLAR = 0.5;
@@ -134,6 +142,14 @@ export async function execGradientRemoval(
     tolerance?: number;
     correction?: 'subtract' | 'divide';
     discardModel?: boolean;
+    useMars?: boolean;
+    marsDatabaseFiles?: string[];
+    marsGrayFilter?: string;
+    marsRedFilter?: string;
+    marsGreenFilter?: string;
+    marsBlueFilter?: string;
+    mgcStructureSeparation?: number;
+    mgcEdgeCorrection?: boolean;
     dbeSamples?: [number, number][];
     dbeSmoothing?: number;
     dbeSampleRadius?: number;
@@ -159,12 +175,54 @@ export async function execGradientRemoval(
       if (ok === false) throw new Error('GradientCorrection returned false.');
     `;
   } else if (method === 'mgc') {
+    let marsFiles = params.marsDatabaseFiles ?? [];
+
+    if (params.useMars !== false && marsFiles.length === 0) {
+      const dbSettings = await readPixInsightDatabaseSettings();
+      marsFiles = dbSettings.marsDatabases.filter((db) => db.exists).map((db) => db.path);
+    }
+
+    const useMarsDb = params.useMars !== false && marsFiles.length > 0;
+    const marsEntriesLiteral = `[${marsFiles.map((f) => `[true, ${jsStr(toPjsrPath(f))}]`).join(', ')}]`;
+    const grayFilter = params.marsGrayFilter ?? 'L';
+    const redFilter = params.marsRedFilter ?? 'R';
+    const greenFilter = params.marsGreenFilter ?? 'G';
+    const blueFilter = params.marsBlueFilter ?? 'B';
+
     opCode = `
       ${pjsrRequireProcess('MultiscaleGradientCorrection')}
       var P = new MultiscaleGradientCorrection;
+      P.useMARSDatabase = ${useMarsDb ? 'true' : 'false'};
+      ${useMarsDb ? `P.marsDatabaseFiles = ${marsEntriesLiteral};` : ''}
+      P.grayMARSFilter = ${jsStr(grayFilter)};
+      P.redMARSFilter = ${jsStr(redFilter)};
+      P.greenMARSFilter = ${jsStr(greenFilter)};
+      P.blueMARSFilter = ${jsStr(blueFilter)};
       P.gradientScale = ${params.scale ?? DEFAULT_MGC_SCALE};
+      P.structureSeparation = ${params.mgcStructureSeparation ?? DEFAULT_MGC_STRUCTURE_SEPARATION};
+      P.modelSmoothness = ${params.smoothness ?? DEFAULT_MGC_SMOOTHNESS};
+      P.edgeCorrection = ${params.mgcEdgeCorrection !== false ? 'true' : 'false'};
+      P.allowMARSMosaics = true;
+      P.autoScaleFactors = true;
+      P.showGradientModel = ${params.discardModel === false ? 'true' : 'false'};
       var ok = P.executeOn(v);
-      if (ok === false) throw new Error('MultiscaleGradientCorrection returned false.');
+      if (ok === false || P.isValid === false) {
+        throw new Error(
+          'MultiscaleGradientCorrection failed (isValid=' + P.isValid + '). ' +
+          'Ensure the view is plate-solved, run flux_calibrate (SPFC) first, and verify MARS covers the target coordinates and filters.'
+        );
+      }
+      return JSON.stringify({
+        viewId: v.id,
+        method: 'mgc',
+        useMarsDatabase: P.useMARSDatabase,
+        marsDatabaseFiles: ${JSON.stringify(marsFiles)},
+        gradientScale: P.gradientScale,
+        edgeCorrection: P.edgeCorrection,
+        targetResolutionArcsec: P.targetResolution,
+        referenceResolutionArcsec: P.referenceResolution,
+        scaleFactors: { rk: P.scaleFactorRK, g: P.scaleFactorG, b: P.scaleFactorB }
+      });
     `;
   } else if (method === 'dbe') {
     const corrNum =
@@ -262,7 +320,9 @@ export async function execGradientRemoval(
       return 'Gradient removal (' + ${jsStr(method)} + ') applied to ' + v.id;
     })();
   `;
-  const { consoleOutput } = await bridge.executePjsr(code);
+  const { consoleOutput } = await bridge.executePjsr(code, {
+    timeoutMs: method === 'mgc' ? LONG_PROCESS_TIMEOUT_MS : undefined,
+  });
 
   return consoleOutput;
 }
@@ -631,9 +691,10 @@ export async function execStretch(
     opCode = `
       ${pjsrRequireProcess('ArcsinhStretch')}
       var P = new ArcsinhStretch;
-      P.stretchFactor = ${params.arcsinhFactor ?? DEFAULT_ARCSINH_FACTOR};
-      P.blackPointPosition = ${params.shadowsClipping ?? 0.0};
+      P.stretch = ${params.arcsinhFactor ?? DEFAULT_ARCSINH_FACTOR};
+      P.blackPoint = ${params.shadowsClipping ?? 0.0};
       P.humanWeightedLuminance = true;
+      P.protectHighlights = true;
       var ok = P.executeOn(v);
       if (ok === false) throw new Error('ArcsinhStretch returned false.');
     `;
@@ -669,17 +730,66 @@ export async function execStretch(
 export function registerProcessingTools(server: McpServer, bridge: BridgeClient): void {
   server.tool(
     'remove_gradient',
-    'Remove background light-pollution gradients using GradientCorrection (gc), MultiscaleGradientCorrection (mgc), AutomaticBackgroundExtractor (abe), or starless DynamicBackgroundExtraction (dbe) with perimeter/corner samples.',
+    'Remove background light-pollution gradients using MultiscaleGradientCorrection with MARS (mgc — preferred when MARS covers the target after plate_solve + flux_calibrate), edge-pinned DynamicBackgroundExtraction (dbe), GradientCorrection (gc), or AutomaticBackgroundExtractor (abe).',
     {
       viewId: z.string().describe('Open view ID'),
       method: z
         .enum(['gc', 'mgc', 'abe', 'dbe'])
         .default('gc')
         .describe(
-          'gc = GradientCorrection, mgc = MultiscaleGradientCorrection, abe = AutomaticBackgroundExtractor, dbe = DynamicBackgroundExtraction (ideal on starless images with localized corner gradients)'
+          'mgc = MultiscaleGradientCorrection (auto-loads configured MARS .xmars databases; requires plate_solve + flux_calibrate), dbe = edge-pinned DynamicBackgroundExtraction, gc = GradientCorrection, abe = AutomaticBackgroundExtractor'
         ),
-      scale: z.number().optional().describe('Gradient scale (default 5 for GC, 1024 for MGC)'),
-      smoothness: z.number().optional().describe('Smoothness for GC (default 0.4)'),
+      scale: z
+        .number()
+        .optional()
+        .describe(
+          'Gradient scale (default 5 for GC; default 384 for MARS MGC, 512-1024 for broad nebulae)'
+        ),
+      smoothness: z
+        .number()
+        .optional()
+        .describe('Smoothness (default 0.4 for GC, 1.0 for MARS MGC)'),
+      useMars: z
+        .boolean()
+        .default(true)
+        .describe(
+          'For mgc: enable MARS reference survey database auto-loaded from PixInsight settings'
+        ),
+      marsDatabaseFiles: z
+        .array(z.string())
+        .optional()
+        .describe(
+          'Optional explicit .xmars database file paths (auto-detected from PixInsight settings if omitted)'
+        ),
+      marsGrayFilter: z
+        .string()
+        .optional()
+        .describe(
+          "MARS reference filter for mono views (default 'L'; use 'Ha' or 'OIII' for narrowband)"
+        ),
+      marsRedFilter: z
+        .string()
+        .optional()
+        .describe("MARS reference filter for Red channel (default 'R')"),
+      marsGreenFilter: z
+        .string()
+        .optional()
+        .describe("MARS reference filter for Green channel (default 'G')"),
+      marsBlueFilter: z
+        .string()
+        .optional()
+        .describe("MARS reference filter for Blue channel (default 'B')"),
+      mgcStructureSeparation: z
+        .number()
+        .int()
+        .min(1)
+        .max(8)
+        .optional()
+        .describe('MGC structure separation layers (default 3)'),
+      mgcEdgeCorrection: z
+        .boolean()
+        .default(true)
+        .describe('For mgc: enable border/edge gradient correction (default true)'),
       polyDegree: z
         .number()
         .int()
@@ -755,7 +865,7 @@ export function registerProcessingTools(server: McpServer, bridge: BridgeClient)
 
   server.tool(
     'plate_solve',
-    'Compute an astrometric (WCS) solution on an open view using PixInsight ImageSolver library (requires running `npm run setup` once).',
+    'Compute an astrometric (WCS) solution on an open view using PixInsight ImageSolver library and report MARS sky coverage for the solved coordinates.',
     {
       viewId: z.string().describe('Open view ID to plate-solve'),
       raDeg: z
@@ -766,50 +876,184 @@ export function registerProcessingTools(server: McpServer, bridge: BridgeClient)
       pixelScaleArcsec: z.number().positive().optional().describe('Image scale in arcsec/pixel'),
       focalLengthMm: z.number().positive().optional().describe('Telescope focal length in mm'),
       pixelSizeUm: z.number().positive().optional().describe('Camera pixel size in microns'),
+      vizierServer: z
+        .string()
+        .optional()
+        .describe(
+          'Optional VizieR mirror URL (falls back to Harvard VizieR automatically if default server fails)'
+        ),
     },
-    async ({ viewId, raDeg, decDeg, pixelScaleArcsec, focalLengthMm, pixelSizeUm }) => {
+    async ({
+      viewId,
+      raDeg,
+      decDeg,
+      pixelScaleArcsec,
+      focalLengthMm,
+      pixelSizeUm,
+      vizierServer,
+    }) => {
+      const buildSolveCode = (overrideVizier?: string): string => `
+        (function() {
+          if (typeof ImageSolver !== 'function') {
+            throw new Error('ImageSolver library is not loaded in the watcher. Run "npm run setup" and restart pjsr/pixinsight-mcp-watcher.js.');
+          }
+          ${pjsrRequireView('v', viewId)}
+          ${
+            overrideVizier
+              ? `
+                // DataType_Uint8=2 (catalogMode=1 online), DataType_UCString=14, DataType_Boolean=0
+                Settings.write('ImageSolver/solver/catalogMode', 2, 1);
+                Settings.write('ImageSolver/solver/catalog', 14, 'Gaia DR3');
+                Settings.write('ImageSolver/solver/vizierServer', 14, ${jsStr(overrideVizier)});
+                Settings.write('ImageSolver/solver/autoMagnitude', 0, true);
+              `
+              : ''
+          }
+          var solver = new ImageSolver();
+          // prioritizeSettings=false preserves FITS header focal/pixel metadata over last UI run.
+          if (typeof solver.initialize === 'function') {
+            solver.initialize(v.window, false);
+          } else {
+            solver.Init(v.window, false);
+          }
+          ${raDeg !== undefined ? `solver.metadata.ra = ${raDeg};` : ''}
+          ${decDeg !== undefined ? `solver.metadata.dec = ${decDeg};` : ''}
+          ${
+            pixelScaleArcsec !== undefined
+              ? `solver.metadata.useFocal = false; solver.metadata.resolution = ${pixelScaleArcsec} / 3600.0;`
+              : ''
+          }
+          ${focalLengthMm !== undefined ? `solver.metadata.focal = ${focalLengthMm};` : ''}
+          ${pixelSizeUm !== undefined ? `solver.metadata.xpixsz = ${pixelSizeUm};` : ''}
+          var ok = (typeof solver.solveImage === 'function')
+            ? solver.solveImage(v.window)
+            : solver.SolveImage(v.window);
+          // PI 1.9.6 ImageSolver.solveImage() returns undefined on success and attaches WCS to v.window.
+          if (ok === false || !v.window.hasAstrometricSolution) {
+            throw new Error('ImageSolver could not solve ' + v.id + '. Provide raDeg, decDeg, and pixelScaleArcsec hints.');
+          }
+          return JSON.stringify({
+            viewId: v.id,
+            solved: v.window.hasAstrometricSolution,
+            raDeg: solver.metadata.ra,
+            decDeg: solver.metadata.dec,
+            pixelScaleArcsec: solver.metadata.resolution * 3600.0
+          });
+        })();
+      `;
+
+      try {
+        let result: {
+          parsed?: {
+            viewId: string;
+            solved: boolean;
+            raDeg: number;
+            decDeg: number;
+            pixelScaleArcsec: number;
+          };
+          consoleOutput: string;
+        };
+
+        try {
+          result = await bridge.executePjsr(buildSolveCode(vizierServer), {
+            timeoutMs: SOLVE_TIMEOUT_MS,
+            useSolverRunner: true,
+          });
+        } catch (firstErr) {
+          if (vizierServer) {
+            throw firstErr;
+          }
+
+          result = await bridge.executePjsr(buildSolveCode(HARVARD_VIZIER_SERVER), {
+            timeoutMs: SOLVE_TIMEOUT_MS,
+            useSolverRunner: true,
+          });
+        }
+
+        if (
+          result.parsed &&
+          Number.isFinite(result.parsed.raDeg) &&
+          Number.isFinite(result.parsed.decDeg)
+        ) {
+          const marsCoverage = await checkMarsCoverage(result.parsed.raDeg, result.parsed.decDeg);
+
+          return okText(
+            `Plate solve result: ${JSON.stringify({ ...result.parsed, marsCoverage })}`
+          );
+        }
+
+        return okText(`Plate solve result: ${result.consoleOutput}`);
+      } catch (err) {
+        return errText(getErrorMessage(err));
+      }
+    }
+  );
+
+  server.tool(
+    'flux_calibrate',
+    'Run SpectrophotometricFluxCalibration (SPFC) on a plate-solved linear view using local Gaia DR3/SP data. Required before MultiscaleGradientCorrection (MGC) with MARS.',
+    {
+      viewId: z.string().describe('Open plate-solved linear view ID'),
+      narrowbandMode: z
+        .boolean()
+        .default(false)
+        .describe('Enable narrowband mode for mono Ha/OIII views'),
+      grayFilterName: z.string().optional().describe('Optional mono broadband filter curve name'),
+      redFilterName: z.string().optional().describe('Optional Red filter curve name'),
+      greenFilterName: z.string().optional().describe('Optional Green filter curve name'),
+      blueFilterName: z.string().optional().describe('Optional Blue filter curve name'),
+      qeCurveName: z.string().optional().describe('Optional camera sensor QE curve name'),
+      grayFilterWavelength: z
+        .number()
+        .positive()
+        .optional()
+        .describe('Narrowband mono wavelength in nm (e.g. 656.3 for Ha, 500.7 for OIII)'),
+      grayFilterBandwidth: z
+        .number()
+        .positive()
+        .optional()
+        .describe('Narrowband mono filter FWHM bandwidth in nm (e.g. 3.0 or 5.0)'),
+      generateGraphs: z
+        .boolean()
+        .default(false)
+        .describe('Generate SPFC diagnostic scatter graphs (default false)'),
+    },
+    async (params) => {
       try {
         const code = `
           (function() {
-            if (typeof ImageSolver !== 'function') {
-              throw new Error('ImageSolver library is not loaded in the watcher. Run "npm run setup" and restart pjsr/pixinsight-mcp-watcher.js.');
+            ${pjsrRequireProcess('SpectrophotometricFluxCalibration')}
+            ${pjsrRequireView('v', params.viewId)}
+            if (!v.window.hasAstrometricSolution) {
+              throw new Error('View ' + v.id + ' has no astrometric solution. Run plate_solve first.');
             }
-            ${pjsrRequireView('v', viewId)}
-            var solver = new ImageSolver();
-            // prioritizeSettings=false preserves FITS header focal/pixel metadata over last UI run.
-            if (typeof solver.initialize === 'function') {
-              solver.initialize(v.window, false);
-            } else {
-              solver.Init(v.window, false);
+            var P = new SpectrophotometricFluxCalibration;
+            P.narrowbandMode = ${params.narrowbandMode ? 'true' : 'false'};
+            ${params.grayFilterName ? `P.grayFilterName = ${jsStr(params.grayFilterName)};` : ''}
+            ${params.redFilterName ? `P.redFilterName = ${jsStr(params.redFilterName)};` : ''}
+            ${params.greenFilterName ? `P.greenFilterName = ${jsStr(params.greenFilterName)};` : ''}
+            ${params.blueFilterName ? `P.blueFilterName = ${jsStr(params.blueFilterName)};` : ''}
+            ${params.qeCurveName ? `P.deviceQECurveName = ${jsStr(params.qeCurveName)};` : ''}
+            ${params.grayFilterWavelength !== undefined ? `P.grayFilterWavelength = ${params.grayFilterWavelength};` : ''}
+            ${params.grayFilterBandwidth !== undefined ? `P.grayFilterBandwidth = ${params.grayFilterBandwidth};` : ''}
+            P.generateGraphs = ${params.generateGraphs ? 'true' : 'false'};
+            var ok = P.executeOn(v);
+            if (ok === false) {
+              throw new Error('SpectrophotometricFluxCalibration returned false on ' + v.id + '. Verify local Gaia DR3/SP database is configured in PixInsight.');
             }
-            ${raDeg !== undefined ? `solver.metadata.ra = ${raDeg};` : ''}
-            ${decDeg !== undefined ? `solver.metadata.dec = ${decDeg};` : ''}
-            ${
-              pixelScaleArcsec !== undefined
-                ? `solver.metadata.useFocal = false; solver.metadata.resolution = ${pixelScaleArcsec} / 3600.0;`
-                : ''
-            }
-            ${focalLengthMm !== undefined ? `solver.metadata.focal = ${focalLengthMm};` : ''}
-            ${pixelSizeUm !== undefined ? `solver.metadata.xpixsz = ${pixelSizeUm};` : ''}
-            var ok = (typeof solver.solveImage === 'function')
-              ? solver.solveImage(v.window)
-              : solver.SolveImage(v.window);
-            if (!ok) throw new Error('ImageSolver could not solve ' + v.id + '. Provide raDeg, decDeg, and pixelScaleArcsec hints.');
             return JSON.stringify({
               viewId: v.id,
-              solved: v.window.hasAstrometricSolution,
-              raDeg: solver.metadata.ra,
-              decDeg: solver.metadata.dec,
-              pixelScaleArcsec: solver.metadata.resolution * 3600.0
+              narrowbandMode: P.narrowbandMode,
+              isValid: P.isValid,
+              channelData: P.channelData
             });
           })();
         `;
         const { consoleOutput } = await bridge.executePjsr(code, {
           timeoutMs: SOLVE_TIMEOUT_MS,
-          useSolverRunner: true,
         });
 
-        return okText(`Plate solve result: ${consoleOutput}`);
+        return okText(`Flux calibration (SPFC) applied: ${consoleOutput}`);
       } catch (err) {
         return errText(getErrorMessage(err));
       }

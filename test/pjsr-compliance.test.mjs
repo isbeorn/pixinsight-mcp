@@ -19,6 +19,7 @@ import {
   execLinearFit,
   execNxt,
   execResample,
+  execStretch,
 } from '../build/tools/processing.js';
 import { execCleanStarColor } from '../build/tools/masks-and-stars.js';
 import {
@@ -265,6 +266,58 @@ test('narrowband upgrade tools emit verified PI 1.9.6 PJSR properties', async ()
     assert.ok(scripts[9].includes('new StarAlignment'));
     assert.ok(scripts[9].includes('P.distortionCorrection = true'));
     assert.ok(scripts[9].includes('P.referenceIsFile = true'));
+  } finally {
+    stop();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test('MARS MGC and ArcsinhStretch emit verified PI 1.9.6 PJSR properties', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'pi-pjsr-mars-'));
+  const bridge = new BridgeClient({
+    mode: 'watcher',
+    bridgeDir: join(base, 'bridge'),
+    previewsDir: join(base, 'previews'),
+    pollIntervalMs: 20,
+    defaultTimeoutMs: 5000,
+  });
+  await bridge.ensureDirectories();
+
+  const scripts = [];
+  const stop = startCapturingWatcher(join(base, 'bridge'), scripts);
+
+  try {
+    await execGradientRemoval(bridge, {
+      viewId: 'M101_RGB',
+      method: 'mgc',
+      marsDatabaseFiles: ['D:\\Astro\\MARS-DR2-1.0.3-s08.xmars'],
+      scale: 384,
+      mgcEdgeCorrection: true,
+    });
+
+    await execStretch(bridge, {
+      viewId: 'M101_RGB',
+      method: 'arcsinh',
+      arcsinhFactor: 6,
+      shadowsClipping: 0.0002,
+    });
+
+    assert.equal(scripts.length, 2);
+
+    const mgcCode = scripts[0];
+    assert.ok(mgcCode.includes('new MultiscaleGradientCorrection'));
+    assert.ok(mgcCode.includes('P.useMARSDatabase = true'));
+    assert.ok(mgcCode.includes("P.marsDatabaseFiles = [[true, 'D:/Astro/MARS-DR2-1.0.3-s08.xmars']]"));
+    assert.ok(mgcCode.includes('P.gradientScale = 384'));
+    assert.ok(mgcCode.includes('P.edgeCorrection = true'));
+    assert.ok(mgcCode.includes('P.isValid === false'));
+
+    const arcsinhCode = scripts[1];
+    assert.ok(arcsinhCode.includes('new ArcsinhStretch'));
+    assert.ok(arcsinhCode.includes('P.stretch = 6'));
+    assert.ok(arcsinhCode.includes('P.blackPoint = 0.0002'));
+    assert.ok(arcsinhCode.includes('P.protectHighlights = true'));
+    assert.ok(!arcsinhCode.includes('stretchFactor'), 'PI 1.9.6 ArcsinhStretch uses P.stretch');
   } finally {
     stop();
     await rm(base, { recursive: true, force: true });

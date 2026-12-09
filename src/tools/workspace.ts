@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
 import type { BridgeClient } from '../bridge/client.js';
+import { readPixInsightDatabaseSettings } from '../bridge/pixinsight-settings.js';
 import { toPjsrPath } from '../bridge/platform.js';
 import {
   jsStr,
@@ -42,20 +43,35 @@ export function registerWorkspaceTools(server: McpServer, bridge: BridgeClient):
 
   server.tool(
     'get_capabilities',
-    'Detect installed PixInsight version, V8 runtime, ImageSolver library, and available processes (BXT, NXT, StarNet2, SXT, GHS, GradientCorrection, etc.). Run this at the start of a session before planning edits.',
+    'Detect installed PixInsight version, V8 runtime, ImageSolver library, available processes (BXT, NXT, StarNet2, SXT, GHS, SPFC, MGC, GradientCorrection, etc.), and configured MARS/Gaia databases. Run this at the start of a session before planning edits.',
     {},
     async () => {
       try {
-        const { parsed, consoleOutput } = await bridge.executePjsr<PixInsightCapabilities>(
-          pjsrCapabilitiesSnippet(),
-          { useSolverRunner: true }
-        );
+        const [{ parsed, consoleOutput }, dbSettings] = await Promise.all([
+          bridge.executePjsr<PixInsightCapabilities>(pjsrCapabilitiesSnippet(), {
+            useSolverRunner: true,
+          }),
+          readPixInsightDatabaseSettings(),
+        ]);
 
         if (!parsed) {
           return errText(`Failed to parse capability output: ${consoleOutput}`);
         }
 
-        return okText(JSON.stringify(parsed, null, 2));
+        const hasMarsDb = dbSettings.marsDatabases.some((db) => db.exists && db.tileCount > 0);
+        const canUseMars =
+          hasMarsDb &&
+          Boolean(parsed.processes.MultiscaleGradientCorrection) &&
+          Boolean(parsed.processes.SpectrophotometricFluxCalibration);
+
+        const enriched: PixInsightCapabilities = {
+          ...parsed,
+          recommendedGradientWorkflow: canUseMars ? 'mgc_mars' : 'dbe',
+          marsDatabases: dbSettings.marsDatabases,
+          gaiaDr3SpFiles: dbSettings.gaiaDr3SpFiles,
+        };
+
+        return okText(JSON.stringify(enriched, null, 2));
       } catch (err) {
         return errText(getErrorMessage(err));
       }

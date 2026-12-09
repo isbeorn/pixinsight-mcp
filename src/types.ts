@@ -82,6 +82,21 @@ export interface ChannelStatistics {
   clippedHighPct: number;
 }
 
+export interface MarsDatabaseInfo {
+  path: string;
+  exists: boolean;
+  tileCount: number;
+  filters: string[];
+}
+
+export interface MarsCoverageResult {
+  covered: boolean;
+  matchingFilters: string[];
+  tileCountsByFilter: Record<string, number>;
+  nearestTileDeg: number | null;
+  databasePaths: string[];
+}
+
 export interface PixInsightCapabilities {
   pixinsightVersion: string;
   v8Version: string;
@@ -89,6 +104,9 @@ export interface PixInsightCapabilities {
   hasImageSolver: boolean;
   processes: Record<string, boolean>;
   recommendedStarWorkflow: 'starnet2' | 'starxterminator' | 'starmask';
+  recommendedGradientWorkflow?: 'mgc_mars' | 'dbe';
+  marsDatabases?: MarsDatabaseInfo[];
+  gaiaDr3SpFiles?: string[];
 }
 
 export interface ScannedFrame {

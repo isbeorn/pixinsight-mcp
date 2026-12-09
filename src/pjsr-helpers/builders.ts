@@ -260,6 +260,7 @@ export function pjsrCapabilitiesSnippet(): string {
     'MultiscaleGradientCorrection',
     'AutomaticBackgroundExtractor',
     'DynamicBackgroundExtraction',
+    'SpectrophotometricFluxCalibration',
     'SpectrophotometricColorCalibration',
     'PhotometricColorCalibration',
     'BackgroundNeutralization',
