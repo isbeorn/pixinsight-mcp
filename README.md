@@ -69,6 +69,7 @@ In `watcher` mode, use `scripts/windows/mcp-pause.bat`, `mcp-resume.bat`, and `m
 | **Workspace** | `ping_pixinsight`, `get_capabilities`, `describe_process`, `list_open_images`, `open_image`, `save_image`, `clone_image`, `restore_clone`, `close_image`, `purge_undo`, `run_script` |
 | **Inspection** | `get_image_statistics`, `export_preview`, `inspect_fits_headers` |
 | **Pre-Processing** | `scan_raw_dataset`, `integrate_calibration_master`, `calibrate_frames`, `cosmetic_correction`, `debayer_frames`, `measure_subframes`, `local_normalize`, `align_and_integrate`, `align_masters`, `drizzle_integrate` |
+| **Mosaic** | `scan_mosaic_dataset`, `analyze_mosaic_composition`, `stitch_mosaic` (`AstrometricRegistration` / `GradientMergeMosaic`) |
 | **Post-Processing** | `remove_gradient` (`gc`/`mgc`/`abe`/`dbe`), `plate_solve`, `color_calibrate`, `run_bxt`, `run_nxt`, `resample_image`, `crop_image`, `linear_fit`, `color_saturation`, `stretch_image`, `apply_curves`, `remove_green_cast`, `combine_channels`, `enhance_detail`, `run_pixelmath` |
 | **Masks & Stars** | `create_mask`, `set_mask`, `extract_stars`, `clean_star_color`, `blend_stars` |
 | **Batch & Prompts** | `plan_batch_pipeline`, `run_batch_pipeline`, `get_batch_status` · Prompts: `pixinsight_assist`, `pixinsight_batch` |
@@ -77,6 +78,7 @@ In `watcher` mode, use `scripts/windows/mcp-pause.bat`, `mcp-resume.bat`, and `m
 
 - `skills/pixinsight-narrowband/` — Mono narrowband (SHO, Foraxx SHO, HOO, dynamic Foraxx HOO + synthetic RGB stars) with `LocalNormalization`, `2x Drizzle -> BXT -> 1.0x IntegerResample`, stretched `StarNet2` unscreen, `1:1` QA checks, and replayable `.history.md` sidecars.
 - `skills/pixinsight-broadband/` — Broadband OSC, Mono LRGB, and HaLRGB (galaxies, reflection/dark dust/IFN, star clusters) with CFA/2x Drizzle, combined-RGB edge-pinned DBE, `BXT Correct-Only -> SPCC -> BXT Sharpen`, restrained `ArcsinhStretch` + GHS, `1:1` QA checks, and replayable `.history.md` sidecars.
+- `skills/pixinsight-mosaic/` — Multi-panel narrowband and broadband mosaics with pre-stacking composition & overlap verification (`scan_mosaic_dataset` + `analyze_mosaic_composition`), centered per-panel reference frame selection, per-panel `2x Drizzle -> BXT -> 1.0x`, seamless PixInsight 1.9.6 `AstrometricRegistration` stitching (or `GradientMergeMosaic` fallback), global MARS MGC, and handoff to `pixinsight-narrowband` / `pixinsight-broadband`.
 - `skills/pixinsight-annotate/` — Publication-grade scientific annotations with TAN WCS verification, zoomed cutout insets with dual projection lines, true North/East compass roses, angular scale bars, minimal metadata plates, and replayable `.annotations.json` sidecars.
 
 Copy any folder into your agent's skills directory (for example `~/.agents/skills/`) to enable it globally.

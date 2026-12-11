@@ -948,6 +948,7 @@ export function registerBatchTools(server: McpServer, bridge: BridgeClient): voi
         const finalDir = join(cfg.outputDir, '07_final');
         await mkdir(finalDir, { recursive: true });
         const finalXisf = join(finalDir, `${safeTarget}_final.xisf`);
+        const finalPng = join(finalDir, `${safeTarget}_final.png`);
         const finalJpg = join(finalDir, `${safeTarget}_final.jpg`);
 
         if (activeManifest.stages.stretch_and_stars?.status !== 'completed') {
@@ -1245,6 +1246,13 @@ export function registerBatchTools(server: McpServer, bridge: BridgeClient): voi
             viewId: workId,
             filePath: finalXisf.replace(/\\/g, '/'),
             overwrite: true,
+            formatHints: 'compression-codec zstd+sh',
+          });
+
+          await bridge.sendCommand('save_image', '__internal__', {
+            viewId: workId,
+            filePath: finalPng.replace(/\\/g, '/'),
+            overwrite: true,
           });
 
           await renderPreviewImage(bridge, {
@@ -1260,11 +1268,13 @@ export function registerBatchTools(server: McpServer, bridge: BridgeClient): voi
           });
 
           activeManifest.finalFiles.xisf = finalXisf;
+          activeManifest.finalFiles.png = finalPng;
           activeManifest.finalFiles.jpg = finalJpg;
           activeManifest.previews.push(finalJpg);
 
           await markStage('stretch_and_stars', 'completed', {
             finalXisf,
+            finalPng,
             finalJpg,
             starWorkflow: activeStarWorkflow,
             starNote,

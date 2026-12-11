@@ -15,6 +15,78 @@ const XISF_SIGNATURE_BYTES = 8;
 const XISF_XML_LENGTH_OFFSET = 8;
 const XISF_HEADER_PREFIX_BYTES = 16;
 const MIN_QUOTED_LENGTH = 2;
+const HOURS_TO_DEG = 15;
+const ARCMIN_PER_DEG = 60;
+const ARCSEC_PER_DEG = 3600;
+const MAX_RA_DEG = 360;
+const MAX_ABS_DEC_DEG = 90;
+
+function parseSexagesimalCoord(raw: string | undefined, isRaHours: boolean): number | null {
+  if (!raw) {
+    return null;
+  }
+
+  const trimmed = raw.trim();
+  const numeric = Number(trimmed);
+
+  if (Number.isFinite(numeric)) {
+    return numeric;
+  }
+
+  const match = trimmed.match(
+    /^([+-]?)(\d+(?:\.\d+)?)[\s:h°d]+(\d+(?:\.\d+)?)(?:[\s:m']+(\d+(?:\.\d+)?))?/i
+  );
+
+  if (!match) {
+    return null;
+  }
+
+  const sign = match[1] === '-' ? -1 : 1;
+  const part1 = Number(match[2]);
+  const part2 = Number(match[3]);
+  const part3 = match[4] ? Number(match[4]) : 0;
+
+  if (!Number.isFinite(part1) || !Number.isFinite(part2) || !Number.isFinite(part3)) {
+    return null;
+  }
+
+  const base = part1 + part2 / ARCMIN_PER_DEG + part3 / ARCSEC_PER_DEG;
+  const value = sign * (isRaHours ? base * HOURS_TO_DEG : base);
+
+  return Number.isFinite(value) ? value : null;
+}
+
+function parseRaDeg(headers: Record<string, string>): number | null {
+  const direct = parseOptionalNumber(headers['RA'] || headers['CRVAL1']);
+
+  if (direct !== null && direct >= 0 && direct <= MAX_RA_DEG) {
+    return direct;
+  }
+
+  const objRa = parseSexagesimalCoord(headers['OBJCTRA'], true);
+
+  if (objRa !== null && objRa >= 0 && objRa <= MAX_RA_DEG) {
+    return objRa;
+  }
+
+  return null;
+}
+
+function parseDecDeg(headers: Record<string, string>): number | null {
+  const direct = parseOptionalNumber(headers['DEC'] || headers['CRVAL2']);
+
+  if (direct !== null && Math.abs(direct) <= MAX_ABS_DEC_DEG) {
+    return direct;
+  }
+
+  const objDec = parseSexagesimalCoord(headers['OBJCTDEC'], false);
+
+  if (objDec !== null && Math.abs(objDec) <= MAX_ABS_DEC_DEG) {
+    return objDec;
+  }
+
+  return null;
+}
 
 export async function readQuickAstroHeaders(filePath: string): Promise<Record<string, string>> {
   const ext = extname(filePath).toLowerCase();
@@ -221,5 +293,10 @@ export async function scanAstroFrame(filePath: string): Promise<ScannedFrame> {
     objectName: headers['OBJECT'] || null,
     width: parseOptionalNumber(headers['NAXIS1']),
     height: parseOptionalNumber(headers['NAXIS2']),
+    raDeg: parseRaDeg(headers),
+    decDeg: parseDecDeg(headers),
+    focalLengthMm: parseOptionalNumber(headers['FOCALLEN']),
+    pixelSizeUm: parseOptionalNumber(headers['XPIXSZ'] || headers['PIXSIZE1']),
+    dateObs: headers['DATE-OBS'] || null,
   };
 }

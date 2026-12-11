@@ -285,6 +285,7 @@ export function pjsrCapabilitiesSnippet(): string {
     'StarAlignment',
     'LocalNormalization',
     'ImageIntegration',
+    'GradientMergeMosaic',
   ];
 
   const listLiteral = `[${processNames.map((n) => jsStr(n)).join(', ')}]`;
@@ -301,14 +302,33 @@ export function pjsrCapabilitiesSnippet(): string {
       }
       var hasSolver = false;
       try { hasSolver = (typeof ImageSolver === 'function'); } catch (e) { hasSolver = false; }
+      var hasAstrometricReg = false;
+      var hasMosaicByCoords = false;
+      try {
+        var bases = [
+          CoreApplication.baseDirectory + '/src/scripts',
+          CoreApplication.baseDirectory + '/../src/scripts'
+        ];
+        for (var bi = 0; bi < bases.length; ++bi) {
+          if (File.exists(bases[bi] + '/AstrometricRegistration/AstrometricRegistrationEngine.js')) {
+            hasAstrometricReg = true;
+          }
+          if (File.exists(bases[bi] + '/MosaicByCoordinates/MosaicByCoordinatesEngine.js')) {
+            hasMosaicByCoords = true;
+          }
+        }
+      } catch (eM) {}
       var recStar = procs['StarNet2'] ? 'starnet2' : (procs['StarXTerminator'] ? 'starxterminator' : 'starmask');
       return JSON.stringify({
         pixinsightVersion: CoreApplication.versionMajor + '.' + CoreApplication.versionMinor + '.' + CoreApplication.versionRelease,
         v8Version: (typeof Runtime !== 'undefined' && Runtime.v8Version) ? String(Runtime.v8Version) : 'unknown',
         watcherVersion: (typeof WATCHER_VERSION !== 'undefined') ? String(WATCHER_VERSION) : 'unknown',
         hasImageSolver: hasSolver,
+        hasAstrometricRegistration: hasAstrometricReg,
+        hasMosaicByCoordinates: hasMosaicByCoords,
         processes: procs,
-        recommendedStarWorkflow: recStar
+        recommendedStarWorkflow: recStar,
+        recommendedMosaicWorkflow: hasAstrometricReg ? 'astrometric_registration' : 'gradient_merge_mosaic'
       });
     })();
   `;

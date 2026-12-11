@@ -14,7 +14,7 @@ Process broadband **OSC** (cooled astronomy cameras), **DSLR / mirrorless raw**,
 - **Clone before mutating:** Call `clone_image` before destructive steps (`run_bxt`, `color_calibrate`, `stretch_image`, `enhance_detail`, `run_nxt`, `apply_curves`). Roll back with `restore_clone` if artifacts appear.
 - **Keep SPCC ordering strict:** Always run `run_bxt(correctOnly: true)` **before** `plate_solve` and `color_calibrate(method: "spcc")`, and run full deconvolution `run_bxt(correctOnly: false)` **after** SPCC while still linear.
 - **Gate every milestone:** Check `get_image_statistics` (target sky `0.08-0.12`, zero highlight clipping) and inspect `export_preview` across **full frame** plus `1:1` crops of **target core**, **bright stars**, and **dark sky / corners**.
-- **Write a replayable history sidecar (HARD REQUIREMENT):** Every completed run MUST write a human-replayable sidecar file (`<output_stem>.history.md`, alongside the final `.xisf`/`.jpg`) recording the complete ordered tool and PixInsight process history with all exact parameters. Do not consider a run complete until this sidecar exists and matches the final image.
+- **Write a replayable history sidecar (HARD REQUIREMENT):** Every completed run MUST write a human-replayable sidecar file (`<output_stem>.history.md`, alongside the final compressed `.xisf`, lossless `.png`, and `.jpg`) recording the complete ordered tool and PixInsight process history with all exact parameters. Do not consider a run complete until this sidecar exists and matches the final image.
 
 ## Workflow Checklist
 
@@ -94,7 +94,7 @@ Follow [reference/color-and-stretching.md](reference/color-and-stretching.md):
 
 1. Keep SPCC-calibrated RGB stars natural: gentle `apply_curves` (`saturation`) boost and light `remove_green_cast(0.20)` only if needed (avoid aggressive magenta removal that strips real K/M red-giant color).
 2. Reblend with `blend_stars` (`mode: "protected_screen"`, `strength: 0.90-1.0`, `coreProtection: 0.20-0.30`).
-3. Inspect `get_image_statistics` and `export_preview` for full frame plus `1:1` crops of **core**, **bright stars**, and **dark sky / corners**, then save final `.xisf`/`.jpg` via `save_image`.
+3. Inspect `get_image_statistics` and `export_preview` for full frame plus `1:1` crops of **core**, **bright stars**, and **dark sky / corners**, then save the final master as compressed `.xisf` (`save_image(..., compression: "zstd+sh")`), lossless `.png`, and web-ready `.jpg` via `save_image`.
 4. Write the required processing history sidecar (`<output_stem>.history.md`) alongside the final image and verify every step matches the exact parameters used to produce the final output.
 
 ## Processing History Sidecar (Required)

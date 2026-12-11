@@ -968,6 +968,12 @@ export function registerProcessingTools(server: McpServer, bridge: BridgeClient)
       pixelScaleArcsec: z.number().positive().optional().describe('Image scale in arcsec/pixel'),
       focalLengthMm: z.number().positive().optional().describe('Telescope focal length in mm'),
       pixelSizeUm: z.number().positive().optional().describe('Camera pixel size in microns'),
+      distortionCorrection: z
+        .boolean()
+        .default(true)
+        .describe(
+          'Fit 2D surface spline distortion model (essential for mosaics to avoid doubled stars on seams)'
+        ),
       vizierServer: z
         .string()
         .optional()
@@ -982,6 +988,7 @@ export function registerProcessingTools(server: McpServer, bridge: BridgeClient)
       pixelScaleArcsec,
       focalLengthMm,
       pixelSizeUm,
+      distortionCorrection,
       vizierServer,
     }) => {
       const buildSolveCode = (overrideVizier?: string): string => `
@@ -1008,6 +1015,9 @@ export function registerProcessingTools(server: McpServer, bridge: BridgeClient)
           } else {
             solver.Init(v.window, false);
           }
+          if (solver.solverCfg && typeof solver.solverCfg.distortionCorrection === 'boolean') {
+            solver.solverCfg.distortionCorrection = ${distortionCorrection ? 'true' : 'false'};
+          }
           ${raDeg !== undefined ? `solver.metadata.ra = ${raDeg};` : ''}
           ${decDeg !== undefined ? `solver.metadata.dec = ${decDeg};` : ''}
           ${
@@ -1024,9 +1034,19 @@ export function registerProcessingTools(server: McpServer, bridge: BridgeClient)
           if (ok === false || !v.window.hasAstrometricSolution) {
             throw new Error('ImageSolver could not solve ' + v.id + '. Provide raDeg, decDeg, and pixelScaleArcsec hints.');
           }
+          var hasDistortion = false;
+          try {
+            hasDistortion = Boolean(
+              solver.metadata.useDistortionModel ||
+              v.hasProperty('AstrometricSolution:ControlPoints:Image') ||
+              v.hasProperty('PCL:AstrometricSolution:SplineWorldTransformation:ControlPoints:Image') ||
+              v.hasProperty('PCL:AstrometricSolution:SplineWorldTransformation')
+            );
+          } catch (eD) {}
           return JSON.stringify({
             viewId: v.id,
             solved: v.window.hasAstrometricSolution,
+            hasDistortionModel: hasDistortion,
             raDeg: solver.metadata.ra,
             decDeg: solver.metadata.dec,
             pixelScaleArcsec: solver.metadata.resolution * 3600.0

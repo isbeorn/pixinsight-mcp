@@ -64,6 +64,7 @@ export const DEFAULT_BRIDGE_CONFIG: BridgeConfig = {
   slot: resolveDefaultSlot(),
   runnerScriptPath: join(REPO_ROOT, 'pjsr', 'pixinsight-mcp-runner.js'),
   solverRunnerScriptPath: join(REPO_ROOT, 'pjsr', 'pixinsight-mcp-solver-runner.js'),
+  mosaicRunnerScriptPath: join(REPO_ROOT, 'pjsr', 'pixinsight-mcp-mosaic-runner.js'),
 };
 
 function sleep(ms: number): Promise<void> {
@@ -86,11 +87,13 @@ export interface SendCommandOptions {
   timeoutMs?: number;
   checkProcessAlive?: boolean;
   useSolverRunner?: boolean;
+  useMosaicRunner?: boolean;
 }
 
 export interface ExecutePjsrOptions {
   timeoutMs?: number;
   useSolverRunner?: boolean;
+  useMosaicRunner?: boolean;
 }
 
 export function buildOnDemandArgs(scriptPath: string, slot?: number): string[] {
@@ -222,7 +225,10 @@ export class BridgeClient {
     return true;
   }
 
-  private triggerOnDemandRunner(useSolverRunner: boolean): { ok: boolean; error?: string } {
+  private triggerOnDemandRunner(
+    useSolverRunner: boolean,
+    useMosaicRunner = false
+  ): { ok: boolean; error?: string } {
     const alive = isPixInsightProcessAlive();
 
     if (alive === false) {
@@ -233,9 +239,11 @@ export class BridgeClient {
       };
     }
 
-    const scriptPath = useSolverRunner
-      ? this.config.solverRunnerScriptPath
-      : this.config.runnerScriptPath;
+    const scriptPath = useMosaicRunner
+      ? this.config.mosaicRunnerScriptPath
+      : useSolverRunner
+        ? this.config.solverRunnerScriptPath
+        : this.config.runnerScriptPath;
 
     if (!scriptPath || !existsSync(scriptPath)) {
       return {
@@ -301,6 +309,12 @@ export class BridgeClient {
       normalizedParams.code = normalizeWinPathsInCode(normalizedParams.code);
     }
 
+    const runner: BridgeCommand['runner'] = options?.useMosaicRunner
+      ? 'mosaic'
+      : options?.useSolverRunner
+        ? 'solver'
+        : 'default';
+
     const id = randomUUID();
     const command: BridgeCommand = {
       id,
@@ -310,6 +324,7 @@ export class BridgeClient {
       parameters: normalizedParams,
       executeMethod: options?.executeMethod ?? 'executeGlobal',
       targetView: options?.targetView ?? null,
+      runner,
     };
 
     await this.recordCommandForensics(command);
@@ -321,7 +336,10 @@ export class BridgeClient {
     await rename(tmpPath, finalPath);
 
     if (this.config.mode === 'ondemand') {
-      const triggered = this.triggerOnDemandRunner(Boolean(options?.useSolverRunner));
+      const triggered = this.triggerOnDemandRunner(
+        Boolean(options?.useSolverRunner),
+        Boolean(options?.useMosaicRunner)
+      );
 
       if (!triggered.ok) {
         await unlink(finalPath).catch(() => {});
@@ -439,6 +457,7 @@ export class BridgeClient {
       {
         timeoutMs: opts.timeoutMs,
         useSolverRunner: opts.useSolverRunner,
+        useMosaicRunner: opts.useMosaicRunner,
       }
     );
 

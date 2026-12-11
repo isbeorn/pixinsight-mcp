@@ -613,6 +613,10 @@ export async function runDrizzleIntegrate(
     throw new Error('drizzleFiles must contain at least one .xdrz file.');
   }
 
+  if (!params.masterOutputPath) {
+    throw new Error('masterOutputPath is required for runDrizzleIntegrate.');
+  }
+
   const inputRows = params.drizzleFiles.map((drzPath) => {
     let lnPath = '';
 
@@ -776,6 +780,10 @@ export async function runAlignAndIntegrate(
 }> {
   if (params.inputFiles.length === 0) {
     throw new Error('inputFiles must contain at least one frame.');
+  }
+
+  if (!params.masterOutputPath) {
+    throw new Error('masterOutputPath is required for runAlignAndIntegrate.');
   }
 
   await mkdir(params.alignedDir, { recursive: true });

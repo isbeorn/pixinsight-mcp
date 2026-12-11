@@ -13,7 +13,7 @@ Process mono narrowband data (`Ha`, `OIII`, `SII`) in PixInsight 1.9.5+ using `p
 - **Protect source data:** Write all calibration, drizzle, and export files to a separate output directory. Never overwrite raw subframes.
 - **Clone before mutating:** Call `clone_image` before destructive steps (`run_bxt`, `stretch_image`, `enhance_detail`, `run_nxt`, `apply_curves`, `color_saturation`). Roll back with `restore_clone` if artifacts appear.
 - **Gate every milestone:** Run `get_image_statistics` (target background `0.08-0.13`, zero highlight clipping) and inspect `export_preview` across **full frame** plus `1:1` crops of **nebula core**, **bright stars**, and **dark sky / corners** before finalizing.
-- **Write a replayable history sidecar (HARD REQUIREMENT):** Every completed run MUST write a human-replayable sidecar file (`<output_stem>.history.md`, alongside the final `.xisf`/`.jpg`) recording the complete ordered tool and PixInsight process history with all exact parameters. Do not consider a run complete until this sidecar exists and matches the final image.
+- **Write a replayable history sidecar (HARD REQUIREMENT):** Every completed run MUST write a human-replayable sidecar file (`<output_stem>.history.md`, alongside the final compressed `.xisf`, lossless `.png`, and `.jpg`) recording the complete ordered tool and PixInsight process history with all exact parameters. Do not consider a run complete until this sidecar exists and matches the final image.
 - **Support two modes:** In **Interactive Assist** mode, pause and show previews after each phase. In **Full-Run** mode, execute end-to-end and pause only on palette selection (Foraxx SHO vs. Classic SHO vs. HOO) unless the user pre-selected one.
 
 ## Workflow Checklist
@@ -84,7 +84,7 @@ Follow [reference/ghs-and-palettes.md](reference/ghs-and-palettes.md):
 
 1. Remove residual narrowband star tint with `clean_star_color` (`scnrAmount: 0.65-0.85`, `saturationBoost: 0.10-0.15`).
 2. Reblend onto the starless image using `blend_stars` (`mode: "protected_screen"`, `strength: 0.90-0.95`, `coreProtection: 0.20-0.35`).
-3. Verify `get_image_statistics` and inspect `export_preview` for full frame plus `1:1` crops of **core**, **bright stars** (no halos/pinpricks), and **dark sky** (no color blotches), then save final `.xisf`/`.jpg` with `save_image`.
+3. Verify `get_image_statistics` and inspect `export_preview` for full frame plus `1:1` crops of **core**, **bright stars** (no halos/pinpricks), and **dark sky** (no color blotches), then save the final master as compressed `.xisf` (`save_image(..., compression: "zstd+sh")`), lossless `.png`, and web-ready `.jpg` with `save_image`.
 4. Write the required processing history sidecar (`<output_stem>.history.md`) alongside the final image and verify every step matches the exact parameters used to produce the final output.
 
 ## Processing History Sidecar (Required)

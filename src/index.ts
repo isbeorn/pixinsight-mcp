@@ -7,6 +7,7 @@ import { BridgeClient } from './bridge/client.js';
 import { registerBatchTools } from './tools/batch.js';
 import { registerInspectionTools } from './tools/inspection.js';
 import { registerMaskAndStarTools } from './tools/masks-and-stars.js';
+import { registerMosaicTools } from './tools/mosaic.js';
 import { registerPreprocessingTools } from './tools/preprocessing.js';
 import { registerProcessingTools } from './tools/processing.js';
 import { registerWorkspaceTools } from './tools/workspace.js';
@@ -27,6 +28,7 @@ export function createPixInsightServer(bridge?: BridgeClient): {
   registerMaskAndStarTools(server, client);
   registerPreprocessingTools(server, client);
   registerProcessingTools(server, client);
+  registerMosaicTools(server, client);
   registerBatchTools(server, client);
 
   // Register client-agnostic workflow prompts (Claude, Antigravity, Codex)

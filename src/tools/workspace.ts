@@ -1,4 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { z } from 'zod';
 
 import type { BridgeClient } from '../bridge/client.js';
@@ -18,6 +20,28 @@ import { errText, getErrorMessage, okText } from './common.js';
 const PING_TIMEOUT_MS = 10_000;
 const MIN_SCRIPT_TIMEOUT_MS = 1000;
 const MAX_SCRIPT_TIMEOUT_MS = 3_600_000;
+
+export type XisfCompression = 'zstd+sh' | 'zstd' | 'lz4+sh' | 'lz4' | 'zlib+sh' | 'zlib' | 'none';
+
+export const DEFAULT_XISF_COMPRESSION: XisfCompression = 'zstd+sh';
+
+export function resolveSaveFormatHints(
+  filePath: string,
+  compression: XisfCompression = DEFAULT_XISF_COMPRESSION,
+  formatHints?: string
+): string {
+  const trimmedHints = formatHints?.trim() ?? '';
+
+  if (trimmedHints.length > 0) {
+    return trimmedHints;
+  }
+
+  if (filePath.toLowerCase().endsWith('.xisf') && compression !== 'none') {
+    return `compression-codec ${compression}`;
+  }
+
+  return '';
+}
 
 export function registerWorkspaceTools(server: McpServer, bridge: BridgeClient): void {
   server.tool(
@@ -64,9 +88,32 @@ export function registerWorkspaceTools(server: McpServer, bridge: BridgeClient):
           Boolean(parsed.processes.MultiscaleGradientCorrection) &&
           Boolean(parsed.processes.SpectrophotometricFluxCalibration);
 
+        const piRootDir = dirname(dirname(bridge.getConfig().pixinsightPath));
+        const hasAstrometricRegistration =
+          Boolean(parsed.hasAstrometricRegistration) ||
+          existsSync(
+            join(
+              piRootDir,
+              'src',
+              'scripts',
+              'AstrometricRegistration',
+              'AstrometricRegistrationEngine.js'
+            )
+          );
+        const hasMosaicByCoordinates =
+          Boolean(parsed.hasMosaicByCoordinates) ||
+          existsSync(
+            join(piRootDir, 'src', 'scripts', 'MosaicByCoordinates', 'MosaicByCoordinatesEngine.js')
+          );
+
         const enriched: PixInsightCapabilities = {
           ...parsed,
+          hasAstrometricRegistration,
+          hasMosaicByCoordinates,
           recommendedGradientWorkflow: canUseMars ? 'mgc_mars' : 'dbe',
+          recommendedMosaicWorkflow: hasAstrometricRegistration
+            ? 'astrometric_registration'
+            : 'gradient_merge_mosaic',
           marsDatabases: dbSettings.marsDatabases,
           gaiaDr3SpFiles: dbSettings.gaiaDr3SpFiles,
         };
@@ -166,24 +213,40 @@ export function registerWorkspaceTools(server: McpServer, bridge: BridgeClient):
 
   server.tool(
     'save_image',
-    'Save an open PixInsight view to disk (.xisf, .fits, .tiff, .png, .jpg).',
+    'Save an open PixInsight view to disk (.xisf, .fits, .tiff, .png, .jpg). Defaults to lossless zstd+sh compression for .xisf outputs.',
     {
       viewId: z.string().describe('View ID of the image to save'),
       filePath: z.string().describe('Absolute output file path'),
       overwrite: z.boolean().default(true).describe('Overwrite if the target file already exists'),
+      compression: z
+        .enum(['zstd+sh', 'zstd', 'lz4+sh', 'lz4', 'zlib+sh', 'zlib', 'none'])
+        .default(DEFAULT_XISF_COMPRESSION)
+        .describe(
+          'Lossless XISF compression codec for .xisf files (default: "zstd+sh"; ignored for non-XISF formats). Pass "none" for uncompressed XISF.'
+        ),
+      formatHints: z
+        .string()
+        .optional()
+        .describe(
+          'Optional raw PixInsight FileFormat output hints (overrides compression when provided, e.g. "compression-codec zstd+sh").'
+        ),
     },
-    async ({ viewId, filePath, overwrite }) => {
+    async ({ viewId, filePath, overwrite, compression, formatHints }) => {
+      const resolvedHints = resolveSaveFormatHints(filePath, compression, formatHints);
       const result = await bridge.sendCommand('save_image', '__internal__', {
         viewId,
         filePath: toPjsrPath(filePath),
         overwrite,
+        formatHints: resolvedHints,
       });
 
       if (result.status === 'error') {
         return errText(result.error.message);
       }
 
-      return okText(`Saved **${viewId}** to ${filePath}`);
+      const hintNote = resolvedHints.length > 0 ? ` (${resolvedHints})` : '';
+
+      return okText(`Saved **${viewId}** to ${filePath}${hintNote}`);
     }
   );
 

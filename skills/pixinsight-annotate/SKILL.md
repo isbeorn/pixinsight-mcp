@@ -11,7 +11,7 @@ Produce clean, journal- and observatory-grade scientific annotations on finished
 
 - **Never guess object IDs or orientation:** Fit a TAN WCS from at least 3–4 verified catalog anchors (or read an existing PixInsight WCS) and check residuals (`< 5"` RMS) before labeling any object or drawing a North/East compass.
 - **Anti-crowding budget:** Annotate **1 hero object** (optional zoomed inset) plus **5–9 notable field objects** max. Never plaster dense catalog grids over galaxies, nebulae, or stars.
-- **Protect the original image:** Always render onto a copy (`<stem>_Annotated.png` / `.jpg`). Never overwrite the unannotated final master.
+- **Protect the original image:** Always save a lossless `<stem>_Annotated.png` (and optional `.jpg`) onto a copy. Never overwrite the unannotated final master.
 - **Write a replayable annotation spec (HARD REQUIREMENT):** Every annotated output MUST keep its exact JSON specification sidecar (`<stem>_Annotated.annotations.json`) so a human can tweak labels, positions, inset zoom, or colors and re-run `scripts/render_annotations.py` in seconds.
 - **Visual QA gate:** Inspect both the full annotated plate and `1:1` crops of the zoomed inset and leader labels before finalizing.
 

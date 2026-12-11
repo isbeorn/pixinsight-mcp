@@ -6,6 +6,7 @@ export interface BridgeCommand {
   parameters: Record<string, unknown>;
   executeMethod?: 'executeGlobal' | 'executeOn';
   targetView?: string | null;
+  runner?: 'default' | 'solver' | 'mosaic';
 }
 
 export interface BridgeResultSuccess {
@@ -55,6 +56,7 @@ export interface BridgeConfig {
   slot?: number;
   runnerScriptPath?: string;
   solverRunnerScriptPath?: string;
+  mosaicRunnerScriptPath?: string;
 }
 
 export interface OpenImageInfo {
@@ -102,9 +104,12 @@ export interface PixInsightCapabilities {
   v8Version: string;
   watcherVersion: string;
   hasImageSolver: boolean;
+  hasAstrometricRegistration?: boolean;
+  hasMosaicByCoordinates?: boolean;
   processes: Record<string, boolean>;
   recommendedStarWorkflow: 'starnet2' | 'starxterminator' | 'starmask';
   recommendedGradientWorkflow?: 'mgc_mars' | 'dbe';
+  recommendedMosaicWorkflow?: 'astrometric_registration' | 'gradient_merge_mosaic';
   marsDatabases?: MarsDatabaseInfo[];
   gaiaDr3SpFiles?: string[];
 }
@@ -121,6 +126,11 @@ export interface ScannedFrame {
   objectName: string | null;
   width: number | null;
   height: number | null;
+  raDeg?: number | null;
+  decDeg?: number | null;
+  focalLengthMm?: number | null;
+  pixelSizeUm?: number | null;
+  dateObs?: string | null;
 }
 
 export type DataWorkflow = 'OSC' | 'LRGB' | 'HaLRGB' | 'SHO' | 'HOO';

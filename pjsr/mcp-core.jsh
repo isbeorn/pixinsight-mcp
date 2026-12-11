@@ -25,6 +25,15 @@ var COMMANDS_DIR = BRIDGE_DIR + "/commands";
 var RESULTS_DIR = BRIDGE_DIR + "/results";
 var LOGS_DIR = BRIDGE_DIR + "/logs";
 var WATCHER_VERSION = "1.1.0-v8";
+#ifdef MCP_WITH_ASTROMETRIC_REGISTRATION
+var MCP_RUNNER_KIND = "mosaic";
+#else
+#ifdef MCP_WITH_SOLVER
+var MCP_RUNNER_KIND = "solver";
+#else
+var MCP_RUNNER_KIND = "default";
+#endif
+#endif
 
 function readTextFile( path ) {
    return File.readLines( path ).join( "\n" );
@@ -176,6 +185,9 @@ function handleSaveImage( command ) {
    var viewId = command.parameters.viewId;
    var filePath = command.parameters.filePath;
    var overwrite = command.parameters.overwrite === true;
+   var formatHints = typeof command.parameters.formatHints === "string"
+      ? command.parameters.formatHints
+      : "";
 
    var w = findWindowByViewId( viewId );
    if ( !w ) throw new Error( "Image not found: " + viewId );
@@ -186,13 +198,15 @@ function handleSaveImage( command ) {
    if ( parentDir && !File.directoryExists( parentDir ) ) {
       File.createDirectory( parentDir, true );
    }
-   var ok = w.saveAs( filePath, false, false, false, false );
+   var ok = formatHints.length > 0
+      ? w.saveAs( filePath, false, false, false, false, formatHints )
+      : w.saveAs( filePath, false, false, false, false );
    if ( !ok ) {
       throw new Error( "PixInsight failed to save " + viewId + " to " + filePath );
    }
    return {
       status: "success",
-      outputs: { filePath: filePath },
+      outputs: { filePath: filePath, formatHints: formatHints },
       message: "Saved " + viewId + " to " + filePath
    };
 }
@@ -442,15 +456,30 @@ function processNextCommand() {
    if ( files.length === 0 ) return false;
 
    files.sort();
-   var filePath = files[0];
-   var command;
-   try {
-      command = JSON.parse( readTextFile( filePath ) );
-   } catch ( e ) {
-      console.criticalln( "[MCP] Invalid JSON command: " + filePath + " — " + e.message );
-      deleteFile( filePath );
-      return true;
+   var filePath = null;
+   var command = null;
+   for ( var fi = 0; fi < files.length; ++fi ) {
+      var candidatePath = files[fi];
+      var candidateCmd;
+      try {
+         candidateCmd = JSON.parse( readTextFile( candidatePath ) );
+      } catch ( e ) {
+         console.criticalln( "[MCP] Invalid JSON command: " + candidatePath + " — " + e.message );
+         deleteFile( candidatePath );
+         return true;
+      }
+      var requiredRunner = candidateCmd.runner || "default";
+      if ( requiredRunner === "mosaic" && MCP_RUNNER_KIND !== "mosaic" ) {
+         continue;
+      }
+      if ( requiredRunner === "solver" && MCP_RUNNER_KIND === "default" ) {
+         continue;
+      }
+      filePath = candidatePath;
+      command = candidateCmd;
+      break;
    }
+   if ( !filePath || !command ) return false;
 
    var cmdAge = command.timestamp ? (Date.now() - Date.parse( command.timestamp )) : 0;
    if ( cmdAge > 5 * 60 * 1000 ) {

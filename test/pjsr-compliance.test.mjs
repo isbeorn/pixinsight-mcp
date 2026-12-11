@@ -28,6 +28,7 @@ import {
   runDrizzleIntegrate,
   runLocalNormalize,
 } from '../build/tools/preprocessing.js';
+import { resolveSaveFormatHints } from '../build/tools/workspace.js';
 
 function startCapturingWatcher(bridgeDir, capturedScripts) {
   const cmdDir = join(bridgeDir, 'commands');
@@ -352,4 +353,16 @@ test('MARS MGC and ArcsinhStretch emit verified PI 1.9.6 PJSR properties', async
     stop();
     await rm(base, { recursive: true, force: true });
   }
+});
+
+test('resolveSaveFormatHints applies lossless zstd+sh compression to XISF by default and skips PNG/JPG', () => {
+  assert.equal(resolveSaveFormatHints('D:/Astro/Final.xisf'), 'compression-codec zstd+sh');
+  assert.equal(resolveSaveFormatHints('D:/Astro/Final.XISF', 'lz4+sh'), 'compression-codec lz4+sh');
+  assert.equal(resolveSaveFormatHints('D:/Astro/Final.xisf', 'none'), '');
+  assert.equal(resolveSaveFormatHints('D:/Astro/Final.png'), '');
+  assert.equal(resolveSaveFormatHints('D:/Astro/Final.jpg'), '');
+  assert.equal(
+    resolveSaveFormatHints('D:/Astro/Final.xisf', 'none', 'compression-codec zlib+sh'),
+    'compression-codec zlib+sh'
+  );
 });
