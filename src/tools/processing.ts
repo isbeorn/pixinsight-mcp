@@ -392,6 +392,29 @@ export async function execNxt(bridge: BridgeClient, params: NxtParams): Promise<
     `if (typeof P.enable_frequency_separation !== 'undefined') P.enable_frequency_separation = ${freqSep ? 'true' : 'false'};`,
   ];
 
+  // NXT 2.7 reads `denoise` only when both separations are off. With a separation on it reads
+  // the per-component strengths, whose defaults (0.90) would silently override `denoise`.
+  // So any component strength the caller did not give follows `denoise`.
+  const denoise = params.denoise ?? DEFAULT_NXT_DENOISE;
+  const follow = (v: number | undefined): number => v ?? denoise;
+  if (colorSep && !freqSep) {
+    params = { ...params, denoiseIntensity: follow(params.denoiseIntensity) };
+  }
+  if (freqSep && !colorSep) {
+    params = {
+      ...params,
+      denoiseHighFreq: follow(params.denoiseHighFreq),
+      denoiseLowFreq: follow(params.denoiseLowFreq),
+    };
+  }
+  if (freqSep && colorSep) {
+    params = {
+      ...params,
+      denoiseIntensityHighFreq: follow(params.denoiseIntensityHighFreq),
+      denoiseIntensityLowFreq: follow(params.denoiseIntensityLowFreq),
+    };
+  }
+
   if (params.denoiseIntensity !== undefined) {
     optAssignments.push(`P.denoise_intensity = ${params.denoiseIntensity};`);
   }
@@ -439,7 +462,16 @@ export async function execNxt(bridge: BridgeClient, params: NxtParams): Promise<
       ${optAssignments.join('\n      ')}
       var ok = P.executeOn(v);
       if (ok === false) throw new Error('NoiseXTerminator returned false.');
-      return 'NoiseXTerminator applied to ' + v.id + ' (denoise=' + P.denoise + ', detail=' + P.detail + ', colorSep=' + ${colorSep ? 'true' : 'false'} + ', freqSep=' + ${freqSep ? 'true' : 'false'} + ')';
+      var eff = ${
+        colorSep && !freqSep
+          ? "'intensity=' + P.denoise_intensity + ', color=' + P.denoise_color"
+          : freqSep && !colorSep
+            ? "'HF=' + P.denoise_high_freq + ', LF=' + P.denoise_low_freq"
+            : freqSep && colorSep
+              ? "'intensity HF=' + P.denoise_intensity_high_freq + ', intensity LF=' + P.denoise_intensity_low_freq + ', color HF=' + P.denoise_color_high_freq + ', color LF=' + P.denoise_color_low_freq"
+              : "'denoise=' + P.denoise"
+      };
+      return 'NoiseXTerminator applied to ' + v.id + ' (' + eff + ', detail=' + P.detail + ', colorSep=' + ${colorSep ? 'true' : 'false'} + ', freqSep=' + ${freqSep ? 'true' : 'false'} + ')';
     })();
   `;
   const { consoleOutput } = await bridge.executePjsr(code, LONG_PROCESS_TIMEOUT_MS);
@@ -1392,7 +1424,9 @@ export function registerProcessingTools(server: McpServer, bridge: BridgeClient)
         .min(0)
         .max(1)
         .default(DEFAULT_NXT_DENOISE)
-        .describe('Overall denoise strength (0-1) when separations are disabled'),
+        .describe(
+          'Overall denoise strength (0-1). With a separation enabled it also sets every intensity (luminance) strength not given explicitly; color strengths keep their own values'
+        ),
       detail: z
         .number()
         .min(0)
