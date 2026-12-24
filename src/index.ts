@@ -6,6 +6,10 @@ import { z } from 'zod';
 
 import { BridgeClient } from './bridge/client.js';
 import { InvocationLogger, attachInvocationLogging } from './bridge/invocation-log.js';
+import {
+  attachValidationErrorLogging,
+  installGracefulShutdown,
+} from './bridge/protocol-logging.js';
 import { pruneBridgeStorage } from './bridge/retention.js';
 import { attachToolAnnotations } from './tools/annotations.js';
 import { registerBatchTools } from './tools/batch.js';
@@ -27,11 +31,19 @@ export function createPixInsightServer(
   const client = bridge ?? new BridgeClient();
   const invocationLogger =
     logger ?? new InvocationLogger(join(client.getConfig().bridgeDir, 'logs'));
-  const server = new McpServer({
-    name: 'pixinsight-mcp',
-    version: '1.0.0',
-  });
+  const server = new McpServer(
+    {
+      name: 'pixinsight-mcp',
+      version: '1.0.0',
+    },
+    {
+      capabilities: {
+        logging: {},
+      },
+    }
+  );
 
+  attachValidationErrorLogging(server, invocationLogger);
   attachInvocationLogging(server, invocationLogger);
   attachToolAnnotations(server);
 
@@ -127,6 +139,8 @@ async function main(): Promise<void> {
       `Pruned storage: ${pruned.previews.deleted} preview(s), ${pruned.logs.deleted} log(s)`
     );
   }
+
+  installGracefulShutdown(server, logger);
 
   const transport = new StdioServerTransport();
   await server.connect(transport);

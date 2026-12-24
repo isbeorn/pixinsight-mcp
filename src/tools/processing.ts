@@ -7,6 +7,7 @@ import {
   readPixInsightDatabaseSettings,
 } from '../bridge/pixinsight-settings.js';
 import { toPjsrPath } from '../bridge/platform.js';
+import { sendProtocolLog } from '../bridge/protocol-logging.js';
 import {
   jsStr,
   pjsrAutoStfSnippet,
@@ -1075,6 +1076,12 @@ export function registerProcessingTools(server: McpServer, bridge: BridgeClient)
           if (vizierServer) {
             throw firstErr;
           }
+
+          await sendProtocolLog(server, 'warning', 'plate_solve', {
+            message: 'Default Strasbourg VizieR failed; falling back to Harvard VizieR mirror.',
+            fallbackServer: HARVARD_VIZIER_SERVER,
+            error: getErrorMessage(firstErr),
+          });
 
           result = await bridge.executePjsr(buildSolveCode(HARVARD_VIZIER_SERVER), {
             timeoutMs: SOLVE_TIMEOUT_MS,
