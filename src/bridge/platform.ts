@@ -41,8 +41,10 @@ export function normalizeWinPathsInCode(code: string): string {
 }
 
 export function defaultPixInsightPath(): string {
-  if (process.env.PIXINSIGHT_BIN) {
-    return process.env.PIXINSIGHT_BIN;
+  const override = process.env.PIXINSIGHT_BIN?.trim() || process.env.PIXINSIGHT_EXE?.trim();
+
+  if (override) {
+    return override;
   }
 
   if (process.platform === 'win32') {

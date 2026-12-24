@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  defaultPixInsightPath,
   escapePjsrString,
   normalizeWinPathsInCode,
   toPjsrPath,
@@ -40,4 +41,87 @@ test("builders produce valid quoted literals and capability probes", () => {
   assert.ok(capCode.includes("NoiseXTerminator"));
   assert.ok(capCode.includes("StarNet2"));
   assert.ok(capCode.includes("recommendedStarWorkflow"));
+});
+
+test("defaultPixInsightPath prefers PIXINSIGHT_BIN over PIXINSIGHT_EXE", () => {
+  const originalBin = process.env.PIXINSIGHT_BIN;
+  const originalExe = process.env.PIXINSIGHT_EXE;
+
+  try {
+    process.env.PIXINSIGHT_BIN = "  /custom/bin/PixInsight  ";
+    process.env.PIXINSIGHT_EXE = "/custom/exe/PixInsight";
+
+    assert.equal(defaultPixInsightPath(), "/custom/bin/PixInsight");
+  } finally {
+    if (originalBin === undefined) {
+      delete process.env.PIXINSIGHT_BIN;
+    } else {
+      process.env.PIXINSIGHT_BIN = originalBin;
+    }
+
+    if (originalExe === undefined) {
+      delete process.env.PIXINSIGHT_EXE;
+    } else {
+      process.env.PIXINSIGHT_EXE = originalExe;
+    }
+  }
+});
+
+test("defaultPixInsightPath falls back to PIXINSIGHT_EXE when PIXINSIGHT_BIN is unset or blank", () => {
+  const originalBin = process.env.PIXINSIGHT_BIN;
+  const originalExe = process.env.PIXINSIGHT_EXE;
+
+  try {
+    delete process.env.PIXINSIGHT_BIN;
+    process.env.PIXINSIGHT_EXE = "  /custom/exe/PixInsight  ";
+
+    assert.equal(defaultPixInsightPath(), "/custom/exe/PixInsight");
+
+    process.env.PIXINSIGHT_BIN = "   ";
+
+    assert.equal(defaultPixInsightPath(), "/custom/exe/PixInsight");
+  } finally {
+    if (originalBin === undefined) {
+      delete process.env.PIXINSIGHT_BIN;
+    } else {
+      process.env.PIXINSIGHT_BIN = originalBin;
+    }
+
+    if (originalExe === undefined) {
+      delete process.env.PIXINSIGHT_EXE;
+    } else {
+      process.env.PIXINSIGHT_EXE = originalExe;
+    }
+  }
+});
+
+test("defaultPixInsightPath returns OS default when neither env var is set", () => {
+  const originalBin = process.env.PIXINSIGHT_BIN;
+  const originalExe = process.env.PIXINSIGHT_EXE;
+
+  try {
+    delete process.env.PIXINSIGHT_BIN;
+    delete process.env.PIXINSIGHT_EXE;
+
+    const expectedDefault =
+      process.platform === "win32"
+        ? "C:/Program Files/PixInsight/bin/PixInsight.exe"
+        : process.platform === "linux"
+          ? "/opt/PixInsight/bin/PixInsight"
+          : "/Applications/PixInsight/PixInsight.app/Contents/MacOS/PixInsight";
+
+    assert.equal(defaultPixInsightPath(), expectedDefault);
+  } finally {
+    if (originalBin === undefined) {
+      delete process.env.PIXINSIGHT_BIN;
+    } else {
+      process.env.PIXINSIGHT_BIN = originalBin;
+    }
+
+    if (originalExe === undefined) {
+      delete process.env.PIXINSIGHT_EXE;
+    } else {
+      process.env.PIXINSIGHT_EXE = originalExe;
+    }
+  }
 });

@@ -58,7 +58,7 @@ Add the built server to your MCP client config (Antigravity, Claude Desktop / Cl
 |---|---|---|
 | `PIXINSIGHT_BRIDGE_MODE` | `ondemand` | `ondemand` runs one-shot `-x` scripts; `watcher` talks to `pjsr/pixinsight-mcp-watcher.js` |
 | `PIXINSIGHT_SLOT` | *(unset)* | Target a specific PixInsight instance slot (e.g. `2` for `PixInsight.exe -n=2`) |
-| `PIXINSIGHT_EXE` | auto-detected | Explicit path to `PixInsight.exe` |
+| `PIXINSIGHT_BIN` / `PIXINSIGHT_EXE` | auto-detected | Explicit path to `PixInsight.exe` |
 | `PIXINSIGHT_BRIDGE_DIR` | `~/.pixinsight-mcp/bridge` | Override bridge IPC directory |
 | `PIXINSIGHT_PREVIEW_MAX_AGE_DAYS` | `7` | Maximum age in days before old preview files are pruned (`0` disables) |
 | `PIXINSIGHT_PREVIEW_MAX_FILES` | `200` | Maximum number of preview files retained on disk (`0` disables) |
