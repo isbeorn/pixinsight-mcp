@@ -117,6 +117,7 @@ test("MCP stdio server lists expected tools, prompts, and runs dry-run batch pla
     assert.equal(parsed.workflow, "OSC");
     assert.equal(parsed.resolvedStarWorkflow, "starmask");
     assert.ok(Array.isArray(parsed.warnings));
+    assert.deepEqual(planRes.structuredContent, parsed);
 
     // Verify invocation logging via start_log_run and get_session_log
     const mirrorPath = join(tempDir, "out", "M101.invocations.jsonl");
@@ -157,6 +158,7 @@ test("MCP stdio server lists expected tools, prompts, and runs dry-run batch pla
     assert.equal(currentLog.entries[1].args.targetName, "M101");
     assert.equal(currentLog.entries[1].args.workflow, "LRGB");
     assert.equal(currentLog.entries[1].status, "ok");
+    assert.deepEqual(currentLogRes.structuredContent, currentLog);
 
     // Verify JSONL persisted to both session log and mirrored run file
     const sessionLines = (await readFile(currentLog.run.sessionLogPath, "utf-8"))

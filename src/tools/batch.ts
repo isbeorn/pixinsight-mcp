@@ -22,7 +22,7 @@ import type {
   PixInsightCapabilities,
   StarMode,
 } from '../types.js';
-import { errText, getErrorMessage, okText } from './common.js';
+import { errText, getErrorMessage, okJson, okText } from './common.js';
 import { renderPreviewImage } from './inspection.js';
 import {
   runAlignAndIntegrate,
@@ -359,7 +359,7 @@ export function registerBatchTools(server: McpServer, bridge: BridgeClient): voi
           warnings,
         };
 
-        return okText(JSON.stringify(plan, null, 2));
+        return okJson(plan);
       } catch (err) {
         return errText(getErrorMessage(err));
       }
@@ -380,7 +380,7 @@ export function registerBatchTools(server: McpServer, bridge: BridgeClient): voi
           return errText(`No batch-manifest.json found in ${outputDir}.`);
         }
 
-        return okText(JSON.stringify(manifest, null, 2));
+        return okJson({ ...manifest });
       } catch (err) {
         return errText(getErrorMessage(err));
       }

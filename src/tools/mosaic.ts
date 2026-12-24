@@ -15,7 +15,7 @@ import {
 } from '../pjsr-helpers/builders.js';
 import { scanAstroFrame } from '../pjsr-helpers/fits-scanner.js';
 import type { MarsCoverageResult, ScannedFrame } from '../types.js';
-import { errText, getErrorMessage, okText } from './common.js';
+import { errText, getErrorMessage, okJson, okText } from './common.js';
 
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
@@ -1493,7 +1493,7 @@ export function registerMosaicTools(server: McpServer, bridge: BridgeClient): vo
               biasCount: summary.biases.length,
             };
 
-        return okText(JSON.stringify(payload, null, 2));
+        return okJson({ ...payload });
       } catch (err) {
         return errText(getErrorMessage(err));
       }
@@ -1554,7 +1554,7 @@ export function registerMosaicTools(server: McpServer, bridge: BridgeClient): vo
           report.mosaicCenterDecDeg
         );
 
-        return okText(JSON.stringify({ ...report, marsCoverage }, null, 2));
+        return okJson({ ...report, marsCoverage });
       } catch (err) {
         return errText(getErrorMessage(err));
       }

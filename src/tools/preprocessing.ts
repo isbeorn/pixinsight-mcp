@@ -14,7 +14,7 @@ import {
 } from '../pjsr-helpers/builders.js';
 import { scanAstroFrame } from '../pjsr-helpers/fits-scanner.js';
 import type { ScannedFrame } from '../types.js';
-import { errText, getErrorMessage, okText } from './common.js';
+import { errText, getErrorMessage, okJson, okText } from './common.js';
 
 const DEFAULT_SIGMA_LOW = 4.0;
 const DEFAULT_SIGMA_HIGH = 3.0;
@@ -1019,7 +1019,7 @@ export function registerPreprocessingTools(server: McpServer, bridge: BridgeClie
           compact.biasFiles = summary.biases;
         }
 
-        return okText(JSON.stringify(compact, null, 2));
+        return okJson(compact);
       } catch (err) {
         return errText(getErrorMessage(err));
       }

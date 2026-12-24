@@ -16,7 +16,7 @@ import {
   pjsrUndoNoSwapExpr,
 } from '../pjsr-helpers/builders.js';
 import type { BridgeResultSuccess, PixInsightCapabilities } from '../types.js';
-import { errText, getErrorMessage, okText } from './common.js';
+import { errText, getErrorMessage, okJson, okText } from './common.js';
 
 const PING_TIMEOUT_MS = 10_000;
 const MIN_SCRIPT_TIMEOUT_MS = 1000;
@@ -126,7 +126,7 @@ export function registerWorkspaceTools(
           gaiaDr3SpFiles: dbSettings.gaiaDr3SpFiles,
         };
 
-        return okText(JSON.stringify(enriched, null, 2));
+        return okJson({ ...enriched });
       } catch (err) {
         return errText(getErrorMessage(err));
       }
@@ -433,7 +433,7 @@ export function registerWorkspaceTools(
         try {
           const info = await logger.startRun(label, mirrorPath);
 
-          return okText(JSON.stringify(info, null, 2));
+          return okJson({ ...info });
         } catch (err) {
           return errText(getErrorMessage(err));
         }
@@ -511,18 +511,12 @@ export function registerWorkspaceTools(
             return okText(`${prefix}${draft}`);
           }
 
-          return okText(
-            JSON.stringify(
-              {
-                run,
-                ...(exportedPath ? { exportedPath } : {}),
-                count: entries.length,
-                entries,
-              },
-              null,
-              2
-            )
-          );
+          return okJson({
+            run,
+            ...(exportedPath ? { exportedPath } : {}),
+            count: entries.length,
+            entries,
+          });
         } catch (err) {
           return errText(getErrorMessage(err));
         }

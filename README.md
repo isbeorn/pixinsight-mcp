@@ -60,8 +60,28 @@ Add the built server to your MCP client config (Antigravity, Claude Desktop / Cl
 | `PIXINSIGHT_SLOT` | *(unset)* | Target a specific PixInsight instance slot (e.g. `2` for `PixInsight.exe -n=2`) |
 | `PIXINSIGHT_EXE` | auto-detected | Explicit path to `PixInsight.exe` |
 | `PIXINSIGHT_BRIDGE_DIR` | `~/.pixinsight-mcp/bridge` | Override bridge IPC directory |
+| `PIXINSIGHT_PREVIEW_MAX_AGE_DAYS` | `7` | Maximum age in days before old preview files are pruned (`0` disables) |
+| `PIXINSIGHT_PREVIEW_MAX_FILES` | `200` | Maximum number of preview files retained on disk (`0` disables) |
+| `PIXINSIGHT_LOG_MAX_AGE_DAYS` | `30` | Maximum age in days before old session log files are pruned (`0` disables) |
+| `PIXINSIGHT_LOG_MAX_FILES` | `100` | Maximum number of session log files retained on disk (`0` disables) |
 
 In `watcher` mode, use `scripts/windows/mcp-pause.bat`, `mcp-resume.bat`, and `mcp-stop.bat` to pause or stop the watcher.
+
+## MCP Capabilities
+
+- **Tool annotations:** Registered tools declare standard MCP safety hints (`readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`) so clients can distinguish read-only inspections from destructive image or filesystem operations.
+- **Progress notifications, cancellation & bridge coordination:** Long-running commands emit MCP `notifications/progress` updates and respect client cancellation via `AbortSignal`. In `watcher` mode, concurrent requests are queued cleanly and active execution status is exposed through `executing.json`.
+- **Protocol logging, validation error logging & graceful shutdown:** Operational diagnostics (such as `plate_solve` VizieR fallbacks) are emitted via MCP `notifications/message`, pre-handler input validation and tool-lookup errors are recorded in the invocation log without double-logging, and `SIGINT`/`SIGTERM` flush pending logs before closing the server.
+- **Structured tool output (`structuredContent`):** JSON-returning tools (`get_capabilities`, `start_log_run`, `get_session_log` in `json` format, `plan_batch_pipeline`, `get_batch_status`, `check_bayer_pattern`, `inspect_fits_headers`, `scan_raw_dataset`, `scan_mosaic_dataset` and `analyze_mosaic_composition`) return matching `structuredContent` objects while preserving `content[0].text` JSON for backwards compatibility.
+
+## Read-Only MCP Resources
+
+| Resource URI | Purpose |
+|---|---|
+| `pixinsight://session/log` | Current session tool invocation log entries |
+| `pixinsight://session/history-draft` | Markdown replay draft generated from recorded invocations |
+| `pixinsight://bridge/status` | Live bridge mode, directory and execution status (including `executing.json` busy state when active) |
+| `pixinsight://workspace/images` | Currently open PixInsight image windows and metadata |
 
 ## Tools Overview
 

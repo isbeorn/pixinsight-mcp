@@ -10,6 +10,13 @@ export function okText(text: string) {
   };
 }
 
+export function okJson<T extends Record<string, unknown>>(data: T, textOverride?: string) {
+  return {
+    content: [{ type: 'text' as const, text: textOverride ?? JSON.stringify(data, null, 2) }],
+    structuredContent: data,
+  };
+}
+
 export function errText(message: string) {
   return {
     content: [{ type: 'text' as const, text: `Error: ${message}` }],

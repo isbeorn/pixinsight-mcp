@@ -14,7 +14,7 @@ import {
 } from '../pjsr-helpers/builders.js';
 import { readQuickAstroHeaders } from '../pjsr-helpers/fits-scanner.js';
 import type { BridgeResultSuccess, ChannelStatistics } from '../types.js';
-import { errText, formatChannelStats, getErrorMessage, okText } from './common.js';
+import { errText, formatChannelStats, getErrorMessage, okJson, okText } from './common.js';
 
 const CENTER_CROP_SIZE_PX = 1024;
 const DEFAULT_SHADOWS_CLIPPING = -2.8;
@@ -384,7 +384,7 @@ export function registerInspectionTools(server: McpServer, bridge: BridgeClient)
 
         const result = { ...parsed, zThreshold, patternDetected: parsed.maxAbsZ > zThreshold };
 
-        return okText(JSON.stringify(result, null, 2));
+        return okJson(result);
       } catch (err) {
         return errText(getErrorMessage(err));
       }
@@ -415,7 +415,7 @@ export function registerInspectionTools(server: McpServer, bridge: BridgeClient)
         if (filePath) {
           const headers = await readQuickAstroHeaders(filePath);
 
-          return okText(JSON.stringify({ filePath, headers }, null, 2));
+          return okJson({ filePath, headers });
         }
 
         if (!viewId) {
@@ -433,7 +433,11 @@ export function registerInspectionTools(server: McpServer, bridge: BridgeClient)
             return JSON.stringify({ viewId: v.id, hasAstrometricSolution: v.window.hasAstrometricSolution, headers: out });
           })();
         `;
-        const { consoleOutput } = await bridge.executePjsr(code);
+        const { parsed, consoleOutput } = await bridge.executePjsr<Record<string, unknown>>(code);
+
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return okJson(parsed, consoleOutput);
+        }
 
         return okText(consoleOutput);
       } catch (err) {
