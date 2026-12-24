@@ -17,13 +17,27 @@ function parsePiDirArg() {
   return "/opt/PixInsight";
 }
 
+const HOME_PREFIX_LENGTH = 2;
+
+function expandHome(filePath) {
+  if (filePath.startsWith("~/") || filePath.startsWith("~\\")) {
+    return join(homedir(), filePath.slice(HOME_PREFIX_LENGTH));
+  }
+
+  return filePath;
+}
+
 function toPjsr(p) {
   return String(p).replace(/\\/g, "/");
 }
 
 async function main() {
-  const bridgeDir = join(homedir(), ".pixinsight-mcp", "bridge");
-  const previewsDir = join(homedir(), ".pixinsight-mcp", "previews");
+  const bridgeDir = expandHome(
+    process.env.PIXINSIGHT_BRIDGE_DIR || join(homedir(), ".pixinsight-mcp", "bridge")
+  );
+  const previewsDir = expandHome(
+    process.env.PIXINSIGHT_PREVIEWS_DIR || join(homedir(), ".pixinsight-mcp", "previews")
+  );
   await mkdir(join(bridgeDir, "commands"), { recursive: true });
   await mkdir(join(bridgeDir, "results"), { recursive: true });
   await mkdir(join(bridgeDir, "logs"), { recursive: true });

@@ -20,7 +20,22 @@ function v8CompatCode( code ) {
    );
 }
 
-var BRIDGE_DIR = File.homeDirectory + "/.pixinsight-mcp/bridge";
+function resolveBridgeDir() {
+   try {
+      if ( typeof System !== "undefined" && typeof System.getEnvironmentVariable === "function" ) {
+         var envDir = System.getEnvironmentVariable( "PIXINSIGHT_BRIDGE_DIR" );
+         if ( typeof envDir === "string" ) {
+            var normalized = envDir.trim().replace( /\\/g, "/" ).replace( /\/+$/, "" );
+            if ( normalized.length > 0 ) {
+               return normalized;
+            }
+         }
+      }
+   } catch ( e ) {}
+   return File.homeDirectory + "/.pixinsight-mcp/bridge";
+}
+
+var BRIDGE_DIR = resolveBridgeDir();
 var COMMANDS_DIR = BRIDGE_DIR + "/commands";
 var RESULTS_DIR = BRIDGE_DIR + "/results";
 var LOGS_DIR = BRIDGE_DIR + "/logs";
@@ -41,6 +56,25 @@ function readTextFile( path ) {
 
 function writeTextFile( path, text ) {
    File.writeTextFile( path, text );
+}
+
+function writeAtomicTextFile( path, text ) {
+   var tmpPath = path + ".tmp";
+   try {
+      File.writeTextFile( tmpPath, text );
+      if ( File.exists( path ) ) {
+         File.remove( path );
+      }
+      File.move( tmpPath, path );
+   } catch ( e ) {
+      try {
+         File.writeTextFile( path, text );
+      } finally {
+         try {
+            deleteFile( tmpPath );
+         } catch ( eTmp ) {}
+      }
+   }
 }
 
 function deleteFile( path ) {
@@ -439,7 +473,7 @@ function writeBridgeState( mode ) {
    var hasSolver = false;
    try { hasSolver = (typeof ImageSolver === "function"); } catch ( e ) {}
    try {
-      writeTextFile( BRIDGE_DIR + "/watcher-state.json", JSON.stringify({
+      writeAtomicTextFile( BRIDGE_DIR + "/watcher-state.json", JSON.stringify({
          version: WATCHER_VERSION,
          mode: mode,
          engine: "v8",
@@ -490,55 +524,63 @@ function processNextCommand() {
 
    var startTime = Date.now();
    try {
-      var execInfo = {
-         id: command.id,
-         tool: command.tool,
-         process: command.process || null,
-         startedAt: getTimestamp(),
-         codeHead: (command.parameters && typeof command.parameters.code === "string")
-            ? command.parameters.code.substring( 0, 800 )
-            : null
-      };
-      writeTextFile( BRIDGE_DIR + "/executing.json", JSON.stringify( execInfo ) );
-   } catch ( eX ) {}
+      try {
+         var execInfo = {
+            id: command.id,
+            tool: command.tool,
+            process: command.process || null,
+            startedAt: getTimestamp(),
+            codeHead: (command.parameters && typeof command.parameters.code === "string")
+               ? command.parameters.code.substring( 0, 800 )
+               : null
+         };
+         writeAtomicTextFile( BRIDGE_DIR + "/executing.json", JSON.stringify( execInfo ) );
+      } catch ( eX ) {}
 
-   var resultObj;
-   try {
-      console.writeln( "[MCP] Running: " + command.tool + " (" + command.id + ")" );
-      var out = dispatchCommand( command );
-      resultObj = {
-         id: command.id,
-         timestamp: getTimestamp(),
-         status: out.status,
-         process: command.process,
-         duration_ms: Date.now() - startTime,
-         outputs: out.outputs || {},
-         message: out.message || ""
-      };
-   } catch ( e ) {
-      console.criticalln( "[MCP] Error in " + command.tool + ": " + e.message );
-      resultObj = {
-         id: command.id,
-         timestamp: getTimestamp(),
-         status: "error",
-         process: command.process,
-         duration_ms: Date.now() - startTime,
-         error: {
-            message: e.message || String( e ),
-            type: e.name || "Error",
-            stack: e.stack || ""
-         }
-      };
+      var resultObj;
+      try {
+         console.writeln( "[MCP] Running: " + command.tool + " (" + command.id + ")" );
+         var out = dispatchCommand( command );
+         resultObj = {
+            id: command.id,
+            timestamp: getTimestamp(),
+            status: out.status,
+            process: command.process,
+            duration_ms: Date.now() - startTime,
+            outputs: out.outputs || {},
+            message: out.message || ""
+         };
+      } catch ( e ) {
+         console.criticalln( "[MCP] Error in " + command.tool + ": " + e.message );
+         resultObj = {
+            id: command.id,
+            timestamp: getTimestamp(),
+            status: "error",
+            process: command.process,
+            duration_ms: Date.now() - startTime,
+            error: {
+               message: e.message || String( e ),
+               type: e.name || "Error",
+               stack: e.stack || ""
+            }
+         };
+      }
+
+      var resultPath = RESULTS_DIR + "/" + command.id + ".json";
+      try {
+         writeAtomicTextFile( resultPath, JSON.stringify( resultObj ) );
+      } catch ( eW ) {
+         console.criticalln( "[MCP] Failed to write result: " + eW.message );
+      }
+   } finally {
+      try {
+         deleteFile( BRIDGE_DIR + "/executing.json" );
+      } catch ( eExecDel ) {}
+      try {
+         deleteFile( filePath );
+      } catch ( eCmdDel ) {}
    }
 
-   var resultPath = RESULTS_DIR + "/" + command.id + ".json";
-   try {
-      writeTextFile( resultPath, JSON.stringify( resultObj ) );
-   } catch ( eW ) {
-      console.criticalln( "[MCP] Failed to write result: " + eW.message );
-   }
-
-   deleteFile( filePath );
    return true;
 }
 

@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { BridgeClient } from '../build/bridge/client.js';
 import {
@@ -364,5 +365,63 @@ test('resolveSaveFormatHints applies lossless zstd+sh compression to XISF by def
   assert.equal(
     resolveSaveFormatHints('D:/Astro/Final.xisf', 'none', 'compression-codec zlib+sh'),
     'compression-codec zlib+sh'
+  );
+});
+
+const TEST_DIR = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(TEST_DIR, '..');
+
+test('mcp-core.jsh resolves PIXINSIGHT_BRIDGE_DIR safely, writes atomically, and cleans up in finally', async () => {
+  const coreSource = await readFile(join(REPO_ROOT, 'pjsr', 'mcp-core.jsh'), 'utf-8');
+
+  assert.match(coreSource, /function resolveBridgeDir\(\)/);
+  assert.match(
+    coreSource,
+    /typeof System !== "undefined" && typeof System\.getEnvironmentVariable === "function"/
+  );
+  assert.match(coreSource, /System\.getEnvironmentVariable\(\s*"PIXINSIGHT_BRIDGE_DIR"\s*\)/);
+  assert.match(coreSource, /var BRIDGE_DIR = resolveBridgeDir\(\);/);
+
+  assert.match(coreSource, /function writeAtomicTextFile\(\s*path,\s*text\s*\)/);
+  assert.match(coreSource, /File\.move\(\s*tmpPath,\s*path\s*\)/);
+  assert.match(coreSource, /writeAtomicTextFile\(\s*BRIDGE_DIR \+ "\/watcher-state\.json"/);
+  assert.match(coreSource, /writeAtomicTextFile\(\s*BRIDGE_DIR \+ "\/executing\.json"/);
+  assert.match(coreSource, /writeAtomicTextFile\(\s*resultPath,/);
+
+  const processNextStart = coreSource.indexOf('function processNextCommand()');
+  assert.ok(processNextStart >= 0, 'processNextCommand() must exist in mcp-core.jsh');
+  const nextFnStart = coreSource.indexOf('function runOneShot()', processNextStart);
+  const processNextBody = coreSource.slice(
+    processNextStart,
+    nextFnStart > processNextStart ? nextFnStart : coreSource.length
+  );
+  const finallyIdx = processNextBody.indexOf('} finally {');
+  assert.ok(finallyIdx >= 0, 'processNextCommand() must have a finally block');
+  const finallySection = processNextBody.slice(finallyIdx);
+  assert.ok(
+    finallySection.includes('deleteFile( BRIDGE_DIR + "/executing.json" )'),
+    'finally block must delete executing.json'
+  );
+  assert.ok(
+    finallySection.includes('deleteFile( filePath )'),
+    'finally block must delete the command file'
+  );
+});
+
+test('pixinsight-mcp-watcher.js clears stale executing.json on startup', async () => {
+  const watcherSource = await readFile(
+    join(REPO_ROOT, 'pjsr', 'pixinsight-mcp-watcher.js'),
+    'utf-8'
+  );
+
+  const runWatcherStart = watcherSource.indexOf('function runWatcher()');
+  assert.ok(runWatcherStart >= 0, 'runWatcher() must exist in pixinsight-mcp-watcher.js');
+  const loopStart = watcherSource.indexOf('for ( ;; )', runWatcherStart);
+  assert.ok(loopStart > runWatcherStart, 'runWatcher() must enter a main loop');
+  const startupSection = watcherSource.slice(runWatcherStart, loopStart);
+
+  assert.ok(
+    startupSection.includes('deleteFile( BRIDGE_DIR + "/executing.json" )'),
+    'runWatcher() must delete stale executing.json before entering the polling loop'
   );
 });

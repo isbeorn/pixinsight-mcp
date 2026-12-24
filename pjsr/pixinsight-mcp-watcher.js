@@ -22,6 +22,13 @@ function runWatcher() {
       }
    } catch ( e ) {}
 
+   try {
+      if ( File.exists( BRIDGE_DIR + "/executing.json" ) ) {
+         deleteFile( BRIDGE_DIR + "/executing.json" );
+         console.warningln( "[MCP Watcher] Cleared stale executing.json marker." );
+      }
+   } catch ( e ) {}
+
    var SHUTDOWN_FILE = BRIDGE_DIR + "/shutdown";
    var PAUSE_FILE = BRIDGE_DIR + "/pause";
 
