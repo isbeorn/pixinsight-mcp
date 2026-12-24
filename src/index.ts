@@ -6,6 +6,7 @@ import { z } from 'zod';
 
 import { BridgeClient } from './bridge/client.js';
 import { InvocationLogger, attachInvocationLogging } from './bridge/invocation-log.js';
+import { pruneBridgeStorage } from './bridge/retention.js';
 import { attachToolAnnotations } from './tools/annotations.js';
 import { registerBatchTools } from './tools/batch.js';
 import { registerInspectionTools } from './tools/inspection.js';
@@ -114,6 +115,18 @@ async function main(): Promise<void> {
   const { server, bridge, logger } = createPixInsightServer();
   await bridge.ensureDirectories();
   await bridge.cleanStaleFiles();
+
+  const pruned = await pruneBridgeStorage({
+    previewsDir: bridge.getPreviewsDir(),
+    logsDir: join(bridge.getConfig().bridgeDir, 'logs'),
+    activeSessionLogPath: logger.getSessionLogPath(),
+  });
+
+  if (pruned.previews.deleted > 0 || pruned.logs.deleted > 0) {
+    console.error(
+      `Pruned storage: ${pruned.previews.deleted} preview(s), ${pruned.logs.deleted} log(s)`
+    );
+  }
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
