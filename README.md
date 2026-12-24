@@ -64,6 +64,8 @@ Add the built server to your MCP client config (Antigravity, Claude Desktop / Cl
 | `PIXINSIGHT_PREVIEW_MAX_FILES` | `200` | Maximum number of preview files retained on disk (`0` disables) |
 | `PIXINSIGHT_LOG_MAX_AGE_DAYS` | `30` | Maximum age in days before old session log files are pruned (`0` disables) |
 | `PIXINSIGHT_LOG_MAX_FILES` | `100` | Maximum number of session log files retained on disk (`0` disables) |
+| `PIXINSIGHT_DISABLE_RUN_SCRIPT` | *(unset)* | Set to `1` or `true` to disable the `run_script` escape-hatch tool |
+| `PIXINSIGHT_ALLOWED_DIRS` | *(unset)* | Path-delimiter-separated (`;` on Windows, `:` on POSIX) list of directories allowed for `save_image`, `start_log_run` `mirrorPath`, `get_session_log` `exportPath` and `export_preview` `outputPath` (bridge logs and previews directories remain allowed) |
 
 In `watcher` mode, use `scripts/windows/mcp-pause.bat`, `mcp-resume.bat`, and `mcp-stop.bat` to pause or stop the watcher.
 

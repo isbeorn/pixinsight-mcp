@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 
 import type { BridgeClient } from '../bridge/client.js';
+import { assertPathAllowed } from '../bridge/security.js';
 import {
   jsPath,
   pjsrAutoStfSnippet,
@@ -260,6 +261,17 @@ export function registerInspectionTools(server: McpServer, bridge: BridgeClient)
         ),
     },
     async (params) => {
+      if (params.outputPath) {
+        const check = assertPathAllowed(params.outputPath, {
+          extraAllowedDirs: [bridge.getPreviewsDir()],
+          label: 'export_preview outputPath',
+        });
+
+        if (!check.ok) {
+          return errText(check.error);
+        }
+      }
+
       try {
         const preview = await renderPreviewImage(bridge, params);
         const summary =

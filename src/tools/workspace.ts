@@ -7,6 +7,7 @@ import type { BridgeClient } from '../bridge/client.js';
 import { type InvocationLogger, readInvocationLogFile } from '../bridge/invocation-log.js';
 import { readPixInsightDatabaseSettings } from '../bridge/pixinsight-settings.js';
 import { toPjsrPath } from '../bridge/platform.js';
+import { assertPathAllowed, isRunScriptDisabled } from '../bridge/security.js';
 import {
   jsStr,
   pjsrCapabilitiesSnippet,
@@ -250,6 +251,12 @@ export function registerWorkspaceTools(
         ),
     },
     async ({ viewId, filePath, overwrite, compression, formatHints }) => {
+      const check = assertPathAllowed(filePath, { label: 'save_image' });
+
+      if (!check.ok) {
+        return errText(check.error);
+      }
+
       const resolvedHints = resolveSaveFormatHints(filePath, compression, formatHints);
       const result = await bridge.sendCommand('save_image', '__internal__', {
         viewId,
@@ -413,6 +420,10 @@ export function registerWorkspaceTools(
         .describe('Optional timeout in milliseconds (default 300000)'),
     },
     async ({ code, timeoutMs }) => {
+      if (isRunScriptDisabled()) {
+        return errText('run_script is disabled by PIXINSIGHT_DISABLE_RUN_SCRIPT.');
+      }
+
       try {
         const { consoleOutput } = await bridge.executePjsr(code, timeoutMs);
 
@@ -452,6 +463,17 @@ export function registerWorkspaceTools(
           ),
       },
       async ({ label, mirrorPath, resume, resumeFromPath }) => {
+        if (mirrorPath && mirrorPath.trim().length > 0) {
+          const check = assertPathAllowed(mirrorPath.trim(), {
+            extraAllowedDirs: [join(bridge.getConfig().bridgeDir, 'logs')],
+            label: 'start_log_run mirrorPath',
+          });
+
+          if (!check.ok) {
+            return errText(check.error);
+          }
+        }
+
         try {
           const info = await logger.startRun(label, mirrorPath, { resume, resumeFromPath });
 
@@ -519,6 +541,17 @@ export function registerWorkspaceTools(
         exportPath,
         logPath,
       }) => {
+        if (exportPath && exportPath.trim().length > 0) {
+          const check = assertPathAllowed(exportPath.trim(), {
+            extraAllowedDirs: [join(bridge.getConfig().bridgeDir, 'logs')],
+            label: 'get_session_log exportPath',
+          });
+
+          if (!check.ok) {
+            return errText(check.error);
+          }
+        }
+
         try {
           const trimmedLogPath = logPath?.trim() ?? '';
           const isExternalFile = trimmedLogPath.length > 0;
