@@ -6,6 +6,7 @@ import { z } from 'zod';
 
 import { BridgeClient } from './bridge/client.js';
 import { InvocationLogger, attachInvocationLogging } from './bridge/invocation-log.js';
+import { attachToolAnnotations } from './tools/annotations.js';
 import { registerBatchTools } from './tools/batch.js';
 import { registerInspectionTools } from './tools/inspection.js';
 import { registerMaskAndStarTools } from './tools/masks-and-stars.js';
@@ -31,6 +32,7 @@ export function createPixInsightServer(
   });
 
   attachInvocationLogging(server, invocationLogger);
+  attachToolAnnotations(server);
 
   // Register all tool modules
   registerWorkspaceTools(server, client, invocationLogger);
