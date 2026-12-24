@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { z } from 'zod';
 
 import type { BridgeClient } from '../bridge/client.js';
-import type { InvocationLogger } from '../bridge/invocation-log.js';
+import { type InvocationLogger, readInvocationLogFile } from '../bridge/invocation-log.js';
 import { readPixInsightDatabaseSettings } from '../bridge/pixinsight-settings.js';
 import { toPjsrPath } from '../bridge/platform.js';
 import {
@@ -438,10 +438,22 @@ export function registerWorkspaceTools(
           .describe(
             'Optional path to mirror this run JSONL log (e.g. "<outputDir>/M101.invocations.jsonl")'
           ),
+        resume: z
+          .boolean()
+          .default(false)
+          .describe(
+            'Load prior entries from resumeFromPath or an existing mirrorPath into the new run so multi-day sessions keep a single continuous log'
+          ),
+        resumeFromPath: z
+          .string()
+          .optional()
+          .describe(
+            'Optional existing JSONL log file to resume from (defaults to mirrorPath when resume=true)'
+          ),
       },
-      async ({ label, mirrorPath }) => {
+      async ({ label, mirrorPath, resume, resumeFromPath }) => {
         try {
-          const info = await logger.startRun(label, mirrorPath);
+          const info = await logger.startRun(label, mirrorPath, { resume, resumeFromPath });
 
           return okJson({ ...info });
         } catch (err) {
@@ -490,16 +502,40 @@ export function registerWorkspaceTools(
           .describe(
             'Optional file path to write the filtered log (JSONL if ending in .jsonl, otherwise matching format)'
           ),
+        logPath: z
+          .string()
+          .optional()
+          .describe(
+            'Optional path to an existing JSONL log file on disk to read instead of the in-memory session'
+          ),
       },
-      async ({ scope, mutatingOnly, includeErrors, sinceSeq, limit, format, exportPath }) => {
+      async ({
+        scope,
+        mutatingOnly,
+        includeErrors,
+        sinceSeq,
+        limit,
+        format,
+        exportPath,
+        logPath,
+      }) => {
         try {
-          const entries = await logger.getEntries({
+          const trimmedLogPath = logPath?.trim() ?? '';
+          const isExternalFile = trimmedLogPath.length > 0;
+          const filter = {
             scope,
             mutatingOnly,
             includeErrors,
             sinceSeq,
             limit,
-          });
+          };
+          const entries = isExternalFile
+            ? await logger.getEntriesFromFile(trimmedLogPath, filter)
+            : await logger.getEntries(filter);
+          const priorEntries =
+            isExternalFile && format === 'markdown'
+              ? await readInvocationLogFile(trimmedLogPath)
+              : undefined;
           const run = logger.getRunInfo();
 
           let exportedPath: string | undefined;
@@ -511,11 +547,11 @@ export function registerWorkspaceTools(
               : format === 'markdown'
                 ? 'markdown'
                 : 'json';
-            exportedPath = await logger.exportLog(trimmed, entries, fileFormat);
+            exportedPath = await logger.exportLog(trimmed, entries, fileFormat, priorEntries);
           }
 
           if (format === 'markdown') {
-            const draft = logger.formatMarkdownDraft(entries);
+            const draft = logger.formatMarkdownDraft(entries, priorEntries);
             const prefix = exportedPath ? `Exported Markdown log to \`${exportedPath}\`.\n\n` : '';
 
             return okText(`${prefix}${draft}`);
@@ -523,6 +559,7 @@ export function registerWorkspaceTools(
 
           return okJson({
             run,
+            ...(isExternalFile ? { logPath: trimmedLogPath } : {}),
             ...(exportedPath ? { exportedPath } : {}),
             count: entries.length,
             entries,

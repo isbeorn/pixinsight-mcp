@@ -1,6 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { randomUUID } from 'node:crypto';
-import { appendFile, mkdir, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import type {
@@ -342,6 +342,107 @@ function formatArgsMarkdown(tool: string, args: Record<string, unknown>): string
   return lines;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isEnoentError(err: unknown): boolean {
+  return err !== null && typeof err === 'object' && 'code' in err && err.code === 'ENOENT';
+}
+
+function parseInvocationLogLine(line: string, fallbackSeq: number): ToolInvocationRecord | null {
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return null;
+  }
+
+  if (!isPlainObject(parsed)) {
+    return null;
+  }
+
+  if (typeof parsed.tool !== 'string' || parsed.tool.length === 0) {
+    return null;
+  }
+
+  if (typeof parsed.startedAt !== 'string' || parsed.startedAt.length === 0) {
+    return null;
+  }
+
+  if (parsed.status !== 'ok' && parsed.status !== 'error') {
+    return null;
+  }
+
+  if (!isPlainObject(parsed.args)) {
+    return null;
+  }
+
+  const category: ToolInvocationCategory =
+    parsed.category === 'mutating' || parsed.category === 'read_only' || parsed.category === 'meta'
+      ? parsed.category
+      : classifyTool(parsed.tool);
+  const seq =
+    typeof parsed.seq === 'number' && Number.isFinite(parsed.seq) ? parsed.seq : fallbackSeq;
+  const durationMs =
+    typeof parsed.durationMs === 'number' && Number.isFinite(parsed.durationMs)
+      ? parsed.durationMs
+      : 0;
+
+  return {
+    seq,
+    id: typeof parsed.id === 'string' ? parsed.id : randomUUID(),
+    sessionId: typeof parsed.sessionId === 'string' ? parsed.sessionId : '',
+    runId: typeof parsed.runId === 'string' ? parsed.runId : 'run-1',
+    runLabel: typeof parsed.runLabel === 'string' ? parsed.runLabel : null,
+    tool: parsed.tool,
+    category,
+    startedAt: parsed.startedAt,
+    finishedAt: typeof parsed.finishedAt === 'string' ? parsed.finishedAt : parsed.startedAt,
+    durationMs,
+    args: parsed.args,
+    status: parsed.status,
+    ...(typeof parsed.error === 'string' ? { error: parsed.error } : {}),
+    ...(typeof parsed.resultSummary === 'string' ? { resultSummary: parsed.resultSummary } : {}),
+  };
+}
+
+export async function readInvocationLogFile(filePath: string): Promise<ToolInvocationRecord[]> {
+  const resolvedPath = expandHome(filePath);
+
+  let raw: string;
+
+  try {
+    raw = await readFile(resolvedPath, 'utf-8');
+  } catch (err) {
+    if (isEnoentError(err)) {
+      return [];
+    }
+
+    throw err;
+  }
+
+  const records: ToolInvocationRecord[] = [];
+  const lines = raw.split(/\r?\n/);
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+
+    if (trimmed.length === 0) {
+      continue;
+    }
+
+    const parsed = parseInvocationLogLine(trimmed, records.length + 1);
+
+    if (parsed) {
+      records.push(parsed);
+    }
+  }
+
+  return records;
+}
+
 export class InvocationLogger {
   private readonly logsDir: string;
   private readonly sessionId: string;
@@ -384,12 +485,43 @@ export class InvocationLogger {
     };
   }
 
-  async startRun(label?: string, mirrorPath?: string): Promise<LogRunInfo> {
+  async startRun(
+    label?: string,
+    mirrorPath?: string,
+    options?: { resume?: boolean; resumeFromPath?: string }
+  ): Promise<LogRunInfo & { resumedCount?: number }> {
+    const nextRunLabel = label && label.trim().length > 0 ? label.trim() : null;
+    const nextMirrorPath =
+      mirrorPath && mirrorPath.trim().length > 0 ? expandHome(mirrorPath.trim()) : null;
+
+    let resumedEntries: ToolInvocationRecord[] = [];
+
+    if (options?.resume === true) {
+      await this.flush();
+
+      const explicitSource = options.resumeFromPath?.trim() ?? '';
+      const sourcePath = explicitSource.length > 0 ? expandHome(explicitSource) : nextMirrorPath;
+
+      if (sourcePath) {
+        resumedEntries = await readInvocationLogFile(sourcePath);
+      }
+    }
+
     this.runCounter++;
     this.currentRunId = `run-${this.runCounter}`;
-    this.currentRunLabel = label && label.trim().length > 0 ? label.trim() : null;
-    this.mirrorPath =
-      mirrorPath && mirrorPath.trim().length > 0 ? expandHome(mirrorPath.trim()) : null;
+    this.currentRunLabel = nextRunLabel;
+    this.mirrorPath = nextMirrorPath;
+
+    // Adopt prior entries in memory only so mirroring does not duplicate existing lines on disk.
+    for (const loaded of resumedEntries) {
+      this.seq++;
+      this.entries.push({
+        ...loaded,
+        seq: this.seq,
+        runId: this.currentRunId,
+        runLabel: this.currentRunLabel ?? loaded.runLabel,
+      });
+    }
 
     if (this.mirrorPath) {
       await mkdir(dirname(this.mirrorPath), { recursive: true });
@@ -397,7 +529,12 @@ export class InvocationLogger {
 
     await this.persistLatestPointer();
 
-    return this.getRunInfo();
+    const resumedCount = resumedEntries.length;
+
+    return {
+      ...this.getRunInfo(),
+      ...(resumedCount > 0 ? { resumedCount } : {}),
+    };
   }
 
   async record(input: {
@@ -455,16 +592,18 @@ export class InvocationLogger {
     await this.writeQueue;
   }
 
-  async getEntries(filter?: SessionLogFilter): Promise<ToolInvocationRecord[]> {
-    await this.flush();
-
+  static filterEntries(
+    records: ToolInvocationRecord[],
+    filter?: SessionLogFilter,
+    currentRunId?: string
+  ): ToolInvocationRecord[] {
     const scope = filter?.scope ?? 'current_run';
     const mutatingOnly = filter?.mutatingOnly ?? false;
     const includeErrors = filter?.includeErrors ?? true;
     const sinceSeq = filter?.sinceSeq ?? 0;
 
-    let filtered = this.entries.filter((entry) => {
-      if (scope === 'current_run' && entry.runId !== this.currentRunId) {
+    let filtered = records.filter((entry) => {
+      if (scope === 'current_run' && currentRunId !== undefined && entry.runId !== currentRunId) {
         return false;
       }
 
@@ -490,7 +629,25 @@ export class InvocationLogger {
     return filtered;
   }
 
-  formatMarkdownDraft(entries: ToolInvocationRecord[]): string {
+  async getEntries(filter?: SessionLogFilter): Promise<ToolInvocationRecord[]> {
+    await this.flush();
+
+    return InvocationLogger.filterEntries(this.entries, filter, this.currentRunId);
+  }
+
+  async getEntriesFromFile(
+    logPath: string,
+    filter?: SessionLogFilter
+  ): Promise<ToolInvocationRecord[]> {
+    const records = await readInvocationLogFile(logPath);
+
+    return InvocationLogger.filterEntries(records, filter);
+  }
+
+  formatMarkdownDraft(
+    entries: ToolInvocationRecord[],
+    priorEntries?: ToolInvocationRecord[]
+  ): string {
     const info = this.getRunInfo();
     const lines: string[] = [
       '# MCP Tool Invocation Log',
@@ -521,7 +678,9 @@ export class InvocationLogger {
     const rollbackSeqs = new Map<string, number[]>();
     const firstSeq = entries[0].seq;
 
-    for (const prior of this.entries) {
+    const maskSource = priorEntries ?? this.entries;
+
+    for (const prior of maskSource) {
       if (prior.seq >= firstSeq) {
         break;
       }
@@ -596,7 +755,8 @@ export class InvocationLogger {
   async exportLog(
     outputPath: string,
     entries: ToolInvocationRecord[],
-    format: 'json' | 'jsonl' | 'markdown'
+    format: 'json' | 'jsonl' | 'markdown',
+    priorEntries?: ToolInvocationRecord[]
   ): Promise<string> {
     const resolvedPath = expandHome(outputPath);
     await mkdir(dirname(resolvedPath), { recursive: true });
@@ -604,7 +764,7 @@ export class InvocationLogger {
     let content: string;
 
     if (format === 'markdown') {
-      content = this.formatMarkdownDraft(entries);
+      content = this.formatMarkdownDraft(entries, priorEntries);
     } else if (format === 'jsonl') {
       content =
         entries.map((entry) => JSON.stringify(entry)).join('\n') + (entries.length > 0 ? '\n' : '');
