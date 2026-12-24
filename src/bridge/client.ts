@@ -118,6 +118,7 @@ export class BridgeClient {
   private readonly logsDir: string;
   private readonly previewsDir: string;
   private commandQueue: Promise<unknown> = Promise.resolve();
+  private activeCommand: ExecutingCommandInfo | null = null;
 
   constructor(config?: Partial<BridgeConfig>) {
     this.config = { ...DEFAULT_BRIDGE_CONFIG, ...config };
@@ -138,6 +139,14 @@ export class BridgeClient {
 
   getPreviewsDir(): string {
     return this.previewsDir;
+  }
+
+  getActiveCommand(): ExecutingCommandInfo | null {
+    return this.activeCommand ? { ...this.activeCommand } : null;
+  }
+
+  isBusy(): boolean {
+    return this.activeCommand !== null;
   }
 
   async ensureDirectories(): Promise<void> {
@@ -387,39 +396,55 @@ export class BridgeClient {
 
     await this.recordCommandForensics(command);
 
-    // Atomic write prevents PixInsight from reading a partial JSON file.
+    this.activeCommand = {
+      id,
+      tool,
+      process: processName,
+      startedAt: command.timestamp,
+      codeHead:
+        typeof normalizedParams.code === 'string'
+          ? normalizedParams.code.slice(0, CODE_HEAD_PREVIEW_CHARS)
+          : null,
+    };
+
     const tmpPath = join(this.commandsDir, `${id}.json.tmp`);
     const finalPath = join(this.commandsDir, `${id}.json`);
-    await writeFile(tmpPath, JSON.stringify(command, null, 2), 'utf-8');
-    await rename(tmpPath, finalPath);
 
-    if (this.config.mode === 'ondemand') {
-      const triggered = this.triggerOnDemandRunner(
-        Boolean(options?.useSolverRunner),
-        Boolean(options?.useMosaicRunner)
-      );
+    try {
+      // Atomic write prevents PixInsight from reading a partial JSON file.
+      await writeFile(tmpPath, JSON.stringify(command, null, 2), 'utf-8');
+      await rename(tmpPath, finalPath);
 
-      if (!triggered.ok) {
-        await unlink(finalPath).catch(() => {});
+      if (this.config.mode === 'ondemand') {
+        const triggered = this.triggerOnDemandRunner(
+          Boolean(options?.useSolverRunner),
+          Boolean(options?.useMosaicRunner)
+        );
 
-        return {
-          id,
-          timestamp: new Date().toISOString(),
-          status: 'error',
-          process: 'ipc_launch',
-          duration_ms: 0,
-          error: {
-            message: triggered.error || 'Failed to trigger PixInsight runner.',
-            type: 'PixInsightNotRunning',
-          },
-        };
+        if (!triggered.ok) {
+          await unlink(finalPath).catch(() => {});
+
+          return {
+            id,
+            timestamp: new Date().toISOString(),
+            status: 'error',
+            process: 'ipc_launch',
+            duration_ms: 0,
+            error: {
+              message: triggered.error || 'Failed to trigger PixInsight runner.',
+              type: 'PixInsightNotRunning',
+            },
+          };
+        }
       }
+
+      const timeoutMs = options?.timeoutMs ?? this.config.defaultTimeoutMs;
+      const checkAlive = options?.checkProcessAlive ?? true;
+
+      return await this.waitForResult(id, timeoutMs, checkAlive, signal);
+    } finally {
+      this.activeCommand = null;
     }
-
-    const timeoutMs = options?.timeoutMs ?? this.config.defaultTimeoutMs;
-    const checkAlive = options?.checkProcessAlive ?? true;
-
-    return this.waitForResult(id, timeoutMs, checkAlive, signal);
   }
 
   private async waitForResult(
@@ -603,14 +628,43 @@ export class BridgeClient {
     return (result.outputs?.images ?? []) as OpenImageInfo[];
   }
 
+  private async readWatcherState(): Promise<Record<string, unknown> | undefined> {
+    const stateFile = join(this.bridgeDir, 'watcher-state.json');
+
+    if (!existsSync(stateFile)) {
+      return undefined;
+    }
+
+    try {
+      return JSON.parse(await readFile(stateFile, 'utf-8')) as Record<string, unknown>;
+    } catch {
+      return undefined;
+    }
+  }
+
   async ping(timeoutMs = DEFAULT_PING_TIMEOUT_MS): Promise<{
     alive: boolean;
+    busy?: boolean;
     mode: BridgeMode;
     watcherState?: Record<string, unknown>;
     executing?: ExecutingCommandInfo | null;
     imageCount?: number;
     error?: string;
   }> {
+    if (this.activeCommand !== null) {
+      const active = this.activeCommand;
+      const watcherState = await this.readWatcherState();
+      const executing = (await this.getExecutingCommand()) ?? active;
+
+      return {
+        alive: true,
+        busy: true,
+        mode: this.config.mode,
+        watcherState,
+        executing,
+      };
+    }
+
     const result = await this.sendCommand(
       'list_open_images',
       '__internal__',
@@ -618,22 +672,13 @@ export class BridgeClient {
       { timeoutMs, checkProcessAlive: false }
     );
 
-    let watcherState: Record<string, unknown> | undefined;
-    const stateFile = join(this.bridgeDir, 'watcher-state.json');
-
-    if (existsSync(stateFile)) {
-      try {
-        watcherState = JSON.parse(await readFile(stateFile, 'utf-8')) as Record<string, unknown>;
-      } catch {
-        watcherState = undefined;
-      }
-    }
-
+    const watcherState = await this.readWatcherState();
     const executing = await this.getExecutingCommand();
 
     if (result.status === 'error') {
       return {
         alive: false,
+        busy: Boolean(executing),
         mode: this.config.mode,
         watcherState,
         ...(executing ? { executing } : {}),
@@ -644,6 +689,7 @@ export class BridgeClient {
     if (result.status !== 'success') {
       return {
         alive: false,
+        busy: Boolean(executing),
         mode: this.config.mode,
         watcherState,
         ...(executing ? { executing } : {}),
@@ -655,6 +701,7 @@ export class BridgeClient {
 
     return {
       alive: true,
+      busy: false,
       mode: this.config.mode,
       watcherState,
       ...(executing ? { executing } : {}),

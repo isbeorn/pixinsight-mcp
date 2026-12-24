@@ -368,3 +368,109 @@ test("BridgeClient getExecutingCommand and ping surface executing.json on alive 
     await rm(base, { recursive: true, force: true });
   }
 });
+
+test("BridgeClient ping reports busy immediately without queueing behind active command", async () => {
+  const base = await mkdtemp(join(tmpdir(), "pi-lifecycle-busy-ping-"));
+  const bridgeDir = join(base, "bridge");
+  const cmdDir = join(bridgeDir, "commands");
+  const resDir = join(bridgeDir, "results");
+
+  const bridge = new BridgeClient({
+    mode: "watcher",
+    bridgeDir,
+    previewsDir: join(base, "previews"),
+    pollIntervalMs: 15,
+    defaultTimeoutMs: 5000,
+  });
+  await bridge.ensureDirectories();
+
+  let stopped = false;
+  let processing = false;
+  const timer = setInterval(async () => {
+    if (stopped || processing) {
+      return;
+    }
+
+    processing = true;
+
+    try {
+      const files = (await readdir(cmdDir)).filter((f) => f.endsWith(".json"));
+
+      if (files.length === 0) {
+        return;
+      }
+
+      const full = join(cmdDir, files[0]);
+      const cmd = JSON.parse(await readFile(full, "utf-8"));
+      const delayMs = cmd.tool === "run_script" ? 400 : 10;
+      await sleep(delayMs);
+
+      const outputs = cmd.tool === "list_open_images" ? { images: [] } : { consoleOutput: "done" };
+      await writeFile(
+        join(resDir, `${cmd.id}.json`),
+        JSON.stringify({
+          id: cmd.id,
+          timestamp: new Date().toISOString(),
+          status: "success",
+          process: cmd.process,
+          duration_ms: delayMs,
+          outputs,
+        }),
+        "utf-8"
+      );
+      await unlink(full).catch(() => {});
+    } catch {
+      // Ignore cleanup races.
+    } finally {
+      processing = false;
+    }
+  }, 15);
+
+  try {
+    assert.equal(bridge.isBusy(), false);
+    assert.equal(bridge.getActiveCommand(), null);
+
+    const slowCommand = bridge.sendCommand(
+      "run_script",
+      "__script__",
+      { code: "System.msleep(400);" },
+      { timeoutMs: 3000, checkProcessAlive: false }
+    );
+
+    const waitDeadline = Date.now() + 1000;
+
+    while (!bridge.isBusy() && Date.now() < waitDeadline) {
+      await sleep(10);
+    }
+
+    assert.equal(bridge.isBusy(), true);
+    assert.equal(bridge.getActiveCommand()?.tool, "run_script");
+
+    const pingStart = Date.now();
+    const busyPing = await bridge.ping(3000);
+    const pingElapsedMs = Date.now() - pingStart;
+
+    assert.ok(
+      pingElapsedMs < 150,
+      `Expected busy ping to return in <150ms, took ${pingElapsedMs}ms`
+    );
+    assert.equal(busyPing.alive, true);
+    assert.equal(busyPing.busy, true);
+    assert.equal(busyPing.executing?.tool, "run_script");
+    assert.equal(busyPing.imageCount, undefined);
+
+    const slowResult = await slowCommand;
+    assert.equal(slowResult.status, "success");
+    assert.equal(bridge.isBusy(), false);
+    assert.equal(bridge.getActiveCommand(), null);
+
+    const idlePing = await bridge.ping(3000);
+    assert.equal(idlePing.alive, true);
+    assert.equal(idlePing.busy, false);
+    assert.equal(idlePing.imageCount, 0);
+  } finally {
+    stopped = true;
+    clearInterval(timer);
+    await rm(base, { recursive: true, force: true });
+  }
+});

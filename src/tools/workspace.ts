@@ -67,6 +67,16 @@ export function registerWorkspaceTools(
         ? `\nBridge state: ${JSON.stringify(res.watcherState)}`
         : '';
 
+      if (res.busy === true) {
+        const activeDetail = res.executing
+          ? `${res.executing.tool} (id=${res.executing.id}, startedAt=${res.executing.startedAt})`
+          : 'unknown command';
+
+        return okText(
+          `PixInsight bridge is alive (mode=${res.mode}, busy=true). Active command: ${activeDetail}. Image listing skipped while busy.${stateText}`
+        );
+      }
+
       return okText(
         `PixInsight bridge is alive (mode=${res.mode}). Open images: ${res.imageCount ?? 0}.${executingText}${stateText}`
       );
