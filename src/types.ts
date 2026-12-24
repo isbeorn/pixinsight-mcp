@@ -43,6 +43,14 @@ export interface BridgeResultRunning {
 
 export type BridgeResult = BridgeResultSuccess | BridgeResultError | BridgeResultRunning;
 
+export interface ExecutingCommandInfo {
+  id: string;
+  tool: string;
+  process: string | null;
+  startedAt: string;
+  codeHead?: string | null;
+}
+
 export type BridgeMode = 'ondemand' | 'watcher';
 
 export interface BridgeConfig {
@@ -52,6 +60,7 @@ export interface BridgeConfig {
   pollIntervalMs: number;
   defaultTimeoutMs: number;
   batchTimeoutMs: number;
+  progressIntervalMs?: number;
   pixinsightPath: string;
   slot?: number;
   runnerScriptPath?: string;

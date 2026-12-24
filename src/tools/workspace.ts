@@ -55,9 +55,12 @@ export function registerWorkspaceTools(
     {},
     async () => {
       const res = await bridge.ping(PING_TIMEOUT_MS);
+      const executingText = res.executing
+        ? `\nExecuting: ${res.executing.tool} (id=${res.executing.id}, startedAt=${res.executing.startedAt})`
+        : '';
 
       if (!res.alive) {
-        return errText(`PixInsight did not respond: ${res.error ?? 'timeout'}`);
+        return errText(`PixInsight did not respond: ${res.error ?? 'timeout'}${executingText}`);
       }
 
       const stateText = res.watcherState
@@ -65,7 +68,7 @@ export function registerWorkspaceTools(
         : '';
 
       return okText(
-        `PixInsight bridge is alive (mode=${res.mode}). Open images: ${res.imageCount ?? 0}.${stateText}`
+        `PixInsight bridge is alive (mode=${res.mode}). Open images: ${res.imageCount ?? 0}.${executingText}${stateText}`
       );
     }
   );

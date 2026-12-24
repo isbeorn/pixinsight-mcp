@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 
 import type { BridgeClient } from '../bridge/client.js';
+import { emitProgress } from '../bridge/request-context.js';
 import {
   jsPath,
   jsStr,
@@ -441,12 +442,46 @@ export function registerBatchTools(server: McpServer, bridge: BridgeClient): voi
         const isBroadband =
           cfg.workflow === 'OSC' || cfg.workflow === 'LRGB' || cfg.workflow === 'HaLRGB';
 
+        const plannedStages: string[] = [];
+
+        if (cfg.rawDir && Object.keys(activeManifest.channelMasters).length === 0) {
+          plannedStages.push('master_calibration', 'calibrate');
+
+          if (cfg.useCosmeticCorrection) {
+            plannedStages.push('cosmetic');
+          }
+
+          if (cfg.workflow === 'OSC') {
+            plannedStages.push('debayer');
+          }
+
+          if (cfg.subframeApprovalExpression) {
+            plannedStages.push('subframe_selection');
+          }
+
+          plannedStages.push('align_and_integrate');
+        }
+
+        if (cfg.stopAfter === 'linear' || cfg.stopAfter === 'stretched') {
+          plannedStages.push('linear_prep');
+        }
+
+        if (cfg.stopAfter === 'stretched') {
+          plannedStages.push('stretch_and_stars');
+        }
+
+        const totalStages = plannedStages.length;
+        let completedStages = plannedStages.filter(
+          (stage) => activeManifest.stages[stage]?.status === 'completed'
+        ).length;
+
         const markStage = async (
           name: string,
           status: 'completed' | 'skipped' | 'failed',
           outputs?: Record<string, unknown>,
           error?: string
         ) => {
+          const wasCompleted = activeManifest.stages[name]?.status === 'completed';
           activeManifest.stages[name] = {
             ...(activeManifest.stages[name] ?? {}),
             status,
@@ -455,6 +490,12 @@ export function registerBatchTools(server: McpServer, bridge: BridgeClient): voi
             error,
           };
           await saveManifest(activeManifest);
+
+          if (!wasCompleted && status === 'completed') {
+            completedStages++;
+          }
+
+          await emitProgress(completedStages, totalStages, `Stage ${name} ${status}.`);
         };
 
         // ------------------------------------------------------------------
@@ -465,6 +506,11 @@ export function registerBatchTools(server: McpServer, bridge: BridgeClient): voi
           activeManifest.warnings.push(...scan.warnings);
 
           if (activeManifest.stages.master_calibration?.status !== 'completed') {
+            await emitProgress(
+              completedStages,
+              totalStages,
+              'Starting stage master_calibration...'
+            );
             const calDir = join(cfg.outputDir, '01_calibration_masters');
             await mkdir(calDir, { recursive: true });
 
@@ -541,6 +587,7 @@ export function registerBatchTools(server: McpServer, bridge: BridgeClient): voi
           const workingByChannel: Record<string, string[]> = {};
 
           if (activeManifest.stages.calibrate?.status !== 'completed') {
+            await emitProgress(completedStages, totalStages, 'Starting stage calibrate...');
             for (const ch of channels) {
               const outDir = join(cfg.outputDir, '02_calibrated', ch);
               const calRes = await runCalibrateFrames(bridge, {
@@ -566,6 +613,7 @@ export function registerBatchTools(server: McpServer, bridge: BridgeClient): voi
 
           if (cfg.useCosmeticCorrection) {
             if (activeManifest.stages.cosmetic?.status !== 'completed') {
+              await emitProgress(completedStages, totalStages, 'Starting stage cosmetic...');
               for (const ch of channels) {
                 const outDir = join(cfg.outputDir, '03_cosmetic', ch);
                 const ccRes = await runCosmeticCorrection(bridge, {
@@ -591,6 +639,7 @@ export function registerBatchTools(server: McpServer, bridge: BridgeClient): voi
 
           if (cfg.workflow === 'OSC') {
             if (activeManifest.stages.debayer?.status !== 'completed') {
+              await emitProgress(completedStages, totalStages, 'Starting stage debayer...');
               for (const ch of channels) {
                 const outDir = join(cfg.outputDir, '04_debayered', ch);
                 const dbRes = await runDebayerFrames(bridge, {
@@ -615,6 +664,11 @@ export function registerBatchTools(server: McpServer, bridge: BridgeClient): voi
 
           if (cfg.subframeApprovalExpression) {
             if (activeManifest.stages.subframe_selection?.status !== 'completed') {
+              await emitProgress(
+                completedStages,
+                totalStages,
+                'Starting stage subframe_selection...'
+              );
               for (const ch of channels) {
                 const outDir = join(cfg.outputDir, '04b_approved', ch);
                 const sfRes = await runMeasureSubframes(bridge, {
@@ -646,6 +700,11 @@ export function registerBatchTools(server: McpServer, bridge: BridgeClient): voi
           }
 
           if (activeManifest.stages.align_and_integrate?.status !== 'completed') {
+            await emitProgress(
+              completedStages,
+              totalStages,
+              'Starting stage align_and_integrate...'
+            );
             const mastersDir = join(cfg.outputDir, '05_masters');
             await mkdir(mastersDir, { recursive: true });
             const preferredRefOrder = ['L', 'Ha', 'R', 'OSC', channels[0]];
@@ -722,6 +781,7 @@ export function registerBatchTools(server: McpServer, bridge: BridgeClient): voi
         const masters = activeManifest.channelMasters;
 
         if (activeManifest.stages.linear_prep?.status !== 'completed') {
+          await emitProgress(completedStages, totalStages, 'Starting stage linear_prep...');
           if (isBroadband) {
             const rgbLinearPath = join(linearDir, `${safeTarget}_RGB_linear.xisf`);
             const primaryViewId = `${safeTarget}_RGB_linear`;
@@ -952,6 +1012,7 @@ export function registerBatchTools(server: McpServer, bridge: BridgeClient): voi
         const finalJpg = join(finalDir, `${safeTarget}_final.jpg`);
 
         if (activeManifest.stages.stretch_and_stars?.status !== 'completed') {
+          await emitProgress(completedStages, totalStages, 'Starting stage stretch_and_stars...');
           const workId = `${safeTarget}_stretched`;
 
           if (isBroadband) {

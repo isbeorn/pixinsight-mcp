@@ -11,6 +11,7 @@ import type {
   BridgeMode,
   BridgeResult,
   BridgeResultSuccess,
+  ExecutingCommandInfo,
   OpenImageInfo,
 } from '../types.js';
 import {
@@ -21,11 +22,14 @@ import {
   normalizeWinPathsInCode,
   toPjsrPath,
 } from './platform.js';
+import { emitProgress, getRequestContext } from './request-context.js';
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(MODULE_DIR, '..', '..');
 
 const DEFAULT_POLL_INTERVAL_MS = 100;
+const DEFAULT_PROGRESS_INTERVAL_MS = 5000;
+const MS_PER_SECOND = 1000;
 const DEFAULT_TIMEOUT_MS = 300_000;
 const DEFAULT_BATCH_TIMEOUT_MS = 3_600_000;
 const DEFAULT_STALE_MAX_AGE_MS = 5 * 60_000;
@@ -60,6 +64,7 @@ export const DEFAULT_BRIDGE_CONFIG: BridgeConfig = {
   pollIntervalMs: DEFAULT_POLL_INTERVAL_MS,
   defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
   batchTimeoutMs: DEFAULT_BATCH_TIMEOUT_MS,
+  progressIntervalMs: DEFAULT_PROGRESS_INTERVAL_MS,
   pixinsightPath: defaultPixInsightPath(),
   slot: resolveDefaultSlot(),
   runnerScriptPath: join(REPO_ROOT, 'pjsr', 'pixinsight-mcp-runner.js'),
@@ -88,12 +93,14 @@ export interface SendCommandOptions {
   checkProcessAlive?: boolean;
   useSolverRunner?: boolean;
   useMosaicRunner?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface ExecutePjsrOptions {
   timeoutMs?: number;
   useSolverRunner?: boolean;
   useMosaicRunner?: boolean;
+  signal?: AbortSignal;
 }
 
 export function buildOnDemandArgs(scriptPath: string, slot?: number): string[] {
@@ -273,6 +280,45 @@ export class BridgeClient {
     }
   }
 
+  async getExecutingCommand(): Promise<ExecutingCommandInfo | null> {
+    const executingPath = join(this.bridgeDir, 'executing.json');
+
+    if (!existsSync(executingPath)) {
+      return null;
+    }
+
+    try {
+      const raw = await readFile(executingPath, 'utf-8');
+      const parsed: unknown = JSON.parse(raw);
+
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return null;
+      }
+
+      const record = parsed as Record<string, unknown>;
+
+      if (
+        typeof record.id !== 'string' ||
+        typeof record.tool !== 'string' ||
+        typeof record.startedAt !== 'string'
+      ) {
+        return null;
+      }
+
+      return {
+        id: record.id,
+        tool: record.tool,
+        process: typeof record.process === 'string' ? record.process : null,
+        startedAt: record.startedAt,
+        ...(record.codeHead === null || typeof record.codeHead === 'string'
+          ? { codeHead: record.codeHead }
+          : {}),
+      };
+    } catch {
+      return null;
+    }
+  }
+
   async sendCommand(
     tool: string,
     processName: string,
@@ -282,17 +328,13 @@ export class BridgeClient {
     const task = async (): Promise<BridgeResult> =>
       this.sendCommandNow(tool, processName, parameters, options);
 
-    if (this.config.mode === 'ondemand') {
-      const queued = this.commandQueue.then(task, task);
-      this.commandQueue = queued.then(
-        () => undefined,
-        () => undefined
-      );
+    const queued = this.commandQueue.then(task, task);
+    this.commandQueue = queued.then(
+      () => undefined,
+      () => undefined
+    );
 
-      return queued;
-    }
-
-    return task();
+    return queued;
   }
 
   private async sendCommandNow(
@@ -301,6 +343,23 @@ export class BridgeClient {
     parameters: Record<string, unknown>,
     options?: SendCommandOptions
   ): Promise<BridgeResult> {
+    const id = randomUUID();
+    const signal = options?.signal ?? getRequestContext()?.signal;
+
+    if (signal?.aborted) {
+      return {
+        id,
+        timestamp: new Date().toISOString(),
+        status: 'error',
+        process: 'cancelled',
+        duration_ms: 0,
+        error: {
+          message: 'Command cancelled by client.',
+          type: 'Cancelled',
+        },
+      };
+    }
+
     await this.ensureDirectories();
 
     const normalizedParams: Record<string, unknown> = { ...parameters };
@@ -315,7 +374,6 @@ export class BridgeClient {
         ? 'solver'
         : 'default';
 
-    const id = randomUUID();
     const command: BridgeCommand = {
       id,
       timestamp: new Date().toISOString(),
@@ -361,25 +419,64 @@ export class BridgeClient {
     const timeoutMs = options?.timeoutMs ?? this.config.defaultTimeoutMs;
     const checkAlive = options?.checkProcessAlive ?? true;
 
-    return this.waitForResult(id, timeoutMs, checkAlive);
+    return this.waitForResult(id, timeoutMs, checkAlive, signal);
   }
 
   private async waitForResult(
     id: string,
     timeoutMs: number,
-    checkAlive: boolean
+    checkAlive: boolean,
+    signal?: AbortSignal
   ): Promise<BridgeResult> {
+    const commandPath = join(this.commandsDir, `${id}.json`);
     const resultPath = join(this.resultsDir, `${id}.json`);
     const startTime = Date.now();
+    const progressIntervalMs = this.config.progressIntervalMs ?? DEFAULT_PROGRESS_INTERVAL_MS;
+    let lastProgressAt = startTime;
     let polls = 0;
 
+    const maybeEmitHeartbeat = async (): Promise<void> => {
+      const now = Date.now();
+
+      if (now - lastProgressAt < progressIntervalMs) {
+        return;
+      }
+
+      lastProgressAt = now;
+      const executing = await this.getExecutingCommand();
+      const elapsedSec = Math.round((lastProgressAt - startTime) / MS_PER_SECOND);
+      const totalSec = Math.round(timeoutMs / MS_PER_SECOND);
+      const message = executing
+        ? `Waiting for PixInsight (${executing.tool} executing, ${elapsedSec}s elapsed)`
+        : `Waiting for PixInsight (${elapsedSec}s elapsed)`;
+
+      await emitProgress(elapsedSec, totalSec, message);
+    };
+
     while (Date.now() - startTime < timeoutMs) {
+      if (signal?.aborted) {
+        await unlink(commandPath).catch(() => {});
+
+        return {
+          id,
+          timestamp: new Date().toISOString(),
+          status: 'error',
+          process: 'cancelled',
+          duration_ms: Date.now() - startTime,
+          error: {
+            message: 'Command cancelled by client.',
+            type: 'Cancelled',
+          },
+        };
+      }
+
       if (existsSync(resultPath)) {
         try {
           const raw = await readFile(resultPath, 'utf-8');
           const parsed = JSON.parse(raw) as BridgeResult;
 
           if (parsed.status === 'running') {
+            await maybeEmitHeartbeat();
             await sleep(this.config.pollIntervalMs);
             polls++;
             continue;
@@ -399,6 +496,7 @@ export class BridgeClient {
         }
       }
 
+      await maybeEmitHeartbeat();
       polls++;
 
       if (checkAlive && polls % LIVENESS_POLL_STRIDE === 0) {
@@ -420,7 +518,13 @@ export class BridgeClient {
       await sleep(this.config.pollIntervalMs);
     }
 
+    await unlink(commandPath).catch(() => {});
+
     const paused = existsSync(join(this.bridgeDir, 'pause'));
+    const executing = await this.getExecutingCommand();
+    const busyDetail = executing
+      ? ` PixInsight appears busy executing '${executing.tool}' (started ${executing.startedAt}).`
+      : '';
     const hint =
       this.config.mode === 'ondemand'
         ? 'Confirm PixInsight is open and not busy with another running process or modal dialog.'
@@ -435,7 +539,7 @@ export class BridgeClient {
       process: 'timeout',
       duration_ms: Date.now() - startTime,
       error: {
-        message: `Command timed out after ${timeoutMs}ms. ${hint}`,
+        message: `Command timed out after ${timeoutMs}ms. ${hint}${busyDetail}`,
         type: 'Timeout',
       },
     };
@@ -458,6 +562,7 @@ export class BridgeClient {
         timeoutMs: opts.timeoutMs,
         useSolverRunner: opts.useSolverRunner,
         useMosaicRunner: opts.useMosaicRunner,
+        signal: opts.signal,
       }
     );
 
@@ -502,6 +607,7 @@ export class BridgeClient {
     alive: boolean;
     mode: BridgeMode;
     watcherState?: Record<string, unknown>;
+    executing?: ExecutingCommandInfo | null;
     imageCount?: number;
     error?: string;
   }> {
@@ -523,11 +629,14 @@ export class BridgeClient {
       }
     }
 
+    const executing = await this.getExecutingCommand();
+
     if (result.status === 'error') {
       return {
         alive: false,
         mode: this.config.mode,
         watcherState,
+        ...(executing ? { executing } : {}),
         error: result.error.message,
       };
     }
@@ -537,6 +646,7 @@ export class BridgeClient {
         alive: false,
         mode: this.config.mode,
         watcherState,
+        ...(executing ? { executing } : {}),
         error: `Unexpected status: ${result.status}`,
       };
     }
@@ -547,6 +657,7 @@ export class BridgeClient {
       alive: true,
       mode: this.config.mode,
       watcherState,
+      ...(executing ? { executing } : {}),
       imageCount: images.length,
     };
   }

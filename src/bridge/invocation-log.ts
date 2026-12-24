@@ -11,6 +11,7 @@ import type {
   ToolInvocationStatus,
 } from '../types.js';
 import { expandHome } from './platform.js';
+import { type McpNotification, runWithRequestContext } from './request-context.js';
 
 const MAX_RESULT_SUMMARY_CHARS = 1200;
 const SESSION_ID_UUID_CHARS = 8;
@@ -642,6 +643,44 @@ export class InvocationLogger {
 
 type UnknownToolCallback = (...callArgs: unknown[]) => unknown;
 
+interface McpRequestExtraLike {
+  signal?: AbortSignal;
+  _meta?: {
+    progressToken?: string | number;
+  };
+  sendNotification?: (notification: McpNotification) => Promise<void>;
+}
+
+function extractRequestExtra(raw: unknown): McpRequestExtraLike {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+
+  const record = raw as Record<string, unknown>;
+  const signal = record.signal instanceof AbortSignal ? record.signal : undefined;
+
+  let progressToken: string | number | undefined;
+
+  if (record._meta && typeof record._meta === 'object' && !Array.isArray(record._meta)) {
+    const meta = record._meta as Record<string, unknown>;
+
+    if (typeof meta.progressToken === 'string' || typeof meta.progressToken === 'number') {
+      progressToken = meta.progressToken;
+    }
+  }
+
+  const sendNotification =
+    typeof record.sendNotification === 'function'
+      ? (record.sendNotification as (notification: McpNotification) => Promise<void>)
+      : undefined;
+
+  return {
+    signal,
+    ...(progressToken !== undefined ? { _meta: { progressToken } } : {}),
+    sendNotification,
+  };
+}
+
 function wrapToolCallback(
   toolName: string,
   callback: UnknownToolCallback,
@@ -656,41 +695,53 @@ function wrapToolCallback(
     const startedAt = new Date(startedMs).toISOString();
     // McpServer passes (args, extra) when a schema is defined and (extra) otherwise.
     const rawArgs = callArgs.length >= 2 ? callArgs[0] : {};
+    const rawExtra = callArgs.length >= 2 ? callArgs[1] : callArgs[0];
     const sanitizedArgs = sanitizeArgs(rawArgs);
+    const extra = extractRequestExtra(rawExtra);
 
-    try {
-      const result = await Promise.resolve(callback(...callArgs));
-      const finishedMs = Date.now();
-      const summary = summarizeToolResult(result);
+    return runWithRequestContext(
+      {
+        toolName,
+        signal: extra.signal,
+        progressToken: extra._meta?.progressToken,
+        sendNotification: extra.sendNotification,
+      },
+      async () => {
+        try {
+          const result = await Promise.resolve(callback(...callArgs));
+          const finishedMs = Date.now();
+          const summary = summarizeToolResult(result);
 
-      await logger.record({
-        tool: toolName,
-        startedAt,
-        finishedAt: new Date(finishedMs).toISOString(),
-        durationMs: finishedMs - startedMs,
-        args: sanitizedArgs,
-        status: summary.status,
-        error: summary.error,
-        resultSummary: summary.resultSummary,
-      });
+          await logger.record({
+            tool: toolName,
+            startedAt,
+            finishedAt: new Date(finishedMs).toISOString(),
+            durationMs: finishedMs - startedMs,
+            args: sanitizedArgs,
+            status: summary.status,
+            error: summary.error,
+            resultSummary: summary.resultSummary,
+          });
 
-      return result;
-    } catch (err) {
-      const finishedMs = Date.now();
-      const message = err instanceof Error ? err.message : String(err);
+          return result;
+        } catch (err) {
+          const finishedMs = Date.now();
+          const message = err instanceof Error ? err.message : String(err);
 
-      await logger.record({
-        tool: toolName,
-        startedAt,
-        finishedAt: new Date(finishedMs).toISOString(),
-        durationMs: finishedMs - startedMs,
-        args: sanitizedArgs,
-        status: 'error',
-        error: message,
-      });
+          await logger.record({
+            tool: toolName,
+            startedAt,
+            finishedAt: new Date(finishedMs).toISOString(),
+            durationMs: finishedMs - startedMs,
+            args: sanitizedArgs,
+            status: 'error',
+            error: message,
+          });
 
-      throw err;
-    }
+          throw err;
+        }
+      }
+    );
   };
 }
 
