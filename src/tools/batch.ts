@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 
 import type { BridgeClient } from '../bridge/client.js';
-import { emitProgress } from '../bridge/request-context.js';
+import { clearProgressScope, emitProgress, setProgressScope } from '../bridge/request-context.js';
 import {
   jsPath,
   jsStr,
@@ -474,6 +474,7 @@ export function registerBatchTools(server: McpServer, bridge: BridgeClient): voi
         let completedStages = plannedStages.filter(
           (stage) => activeManifest.stages[stage]?.status === 'completed'
         ).length;
+        setProgressScope(completedStages, totalStages);
 
         const markStage = async (
           name: string,
@@ -493,6 +494,7 @@ export function registerBatchTools(server: McpServer, bridge: BridgeClient): voi
 
           if (!wasCompleted && status === 'completed') {
             completedStages++;
+            setProgressScope(completedStages, totalStages);
           }
 
           await emitProgress(completedStages, totalStages, `Stage ${name} ${status}.`);
@@ -1350,6 +1352,8 @@ export function registerBatchTools(server: McpServer, bridge: BridgeClient): voi
         }
 
         return errText(getErrorMessage(err));
+      } finally {
+        clearProgressScope();
       }
     }
   );

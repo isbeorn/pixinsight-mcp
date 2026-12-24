@@ -6,7 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { BridgeClient } from "../build/bridge/client.js";
-import { runWithRequestContext } from "../build/bridge/request-context.js";
+import {
+  clearProgressScope,
+  runWithRequestContext,
+  setProgressScope,
+} from "../build/bridge/request-context.js";
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -101,7 +105,6 @@ test("BridgeClient serializes concurrent watcher-mode commands sequentially", as
     await rm(base, { recursive: true, force: true });
   }
 });
-
 test("BridgeClient cancels command on AbortSignal and removes unread command file", async () => {
   const base = await mkdtemp(join(tmpdir(), "pi-lifecycle-abort-"));
   const bridgeDir = join(base, "bridge");
@@ -284,7 +287,6 @@ test("BridgeClient emits periodic progress heartbeats during waitForResult", asy
     await rm(base, { recursive: true, force: true });
   }
 });
-
 test("BridgeClient getExecutingCommand and ping surface executing.json on alive and timeout paths", async () => {
   const base = await mkdtemp(join(tmpdir(), "pi-lifecycle-executing-"));
   const bridgeDir = join(base, "bridge");
@@ -468,6 +470,129 @@ test("BridgeClient ping reports busy immediately without queueing behind active 
     assert.equal(idlePing.alive, true);
     assert.equal(idlePing.busy, false);
     assert.equal(idlePing.imageCount, 0);
+  } finally {
+    stopped = true;
+    clearInterval(timer);
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("BridgeClient heartbeats preserve active progressScope and revert after clearProgressScope", async () => {
+  const base = await mkdtemp(join(tmpdir(), "pi-lifecycle-progress-scope-"));
+  const bridgeDir = join(base, "bridge");
+  const cmdDir = join(bridgeDir, "commands");
+  const resDir = join(bridgeDir, "results");
+
+  const bridge = new BridgeClient({
+    mode: "watcher",
+    bridgeDir,
+    previewsDir: join(base, "previews"),
+    pollIntervalMs: 15,
+    progressIntervalMs: 40,
+    defaultTimeoutMs: 5000,
+  });
+  await bridge.ensureDirectories();
+
+  let stopped = false;
+  const respondedIds = new Set();
+  const timer = setInterval(async () => {
+    if (stopped) {
+      return;
+    }
+
+    try {
+      const files = (await readdir(cmdDir)).filter((f) => f.endsWith(".json"));
+
+      for (const file of files) {
+        const full = join(cmdDir, file);
+        const cmd = JSON.parse(await readFile(full, "utf-8"));
+
+        if (respondedIds.has(cmd.id)) {
+          continue;
+        }
+
+        respondedIds.add(cmd.id);
+        await sleep(170);
+        await writeFile(
+          join(resDir, `${cmd.id}.json`),
+          JSON.stringify({
+            id: cmd.id,
+            timestamp: new Date().toISOString(),
+            status: "success",
+            process: cmd.process,
+            duration_ms: 170,
+            outputs: { consoleOutput: "ok" },
+          }),
+          "utf-8"
+        );
+        await unlink(full).catch(() => {});
+      }
+    } catch {
+      // Ignore cleanup races.
+    }
+  }, 15);
+
+  const scopedNotifications = [];
+  const unscopedNotifications = [];
+  let activeNotifications = scopedNotifications;
+
+  try {
+    await runWithRequestContext(
+      {
+        toolName: "test_progress_scope",
+        progressToken: "tok-scope",
+        sendNotification: async (notification) => {
+          activeNotifications.push(notification);
+        },
+      },
+      async () => {
+        setProgressScope(2, 7);
+        const scopedRes = await bridge.sendCommand(
+          "run_script",
+          "__script__",
+          { code: "true;" },
+          { timeoutMs: 4000, checkProcessAlive: false }
+        );
+        assert.equal(scopedRes.status, "success");
+
+        clearProgressScope();
+        activeNotifications = unscopedNotifications;
+        const clearedRes = await bridge.sendCommand(
+          "run_script",
+          "__script__",
+          { code: "true;" },
+          { timeoutMs: 4000, checkProcessAlive: false }
+        );
+        assert.equal(clearedRes.status, "success");
+      }
+    );
+
+    assert.ok(
+      scopedNotifications.length >= 2,
+      `Expected at least 2 scoped heartbeats, got ${scopedNotifications.length}`
+    );
+
+    for (const note of scopedNotifications) {
+      assert.equal(note.method, "notifications/progress");
+      assert.equal(note.params.progressToken, "tok-scope");
+      assert.equal(note.params.progress, 2);
+      assert.equal(note.params.total, 7);
+      assert.match(note.params.message, /elapsed/);
+    }
+
+    assert.ok(
+      unscopedNotifications.length >= 2,
+      `Expected at least 2 unscoped heartbeats, got ${unscopedNotifications.length}`
+    );
+
+    for (const note of unscopedNotifications) {
+      assert.equal(note.method, "notifications/progress");
+      assert.equal(note.params.progressToken, "tok-scope");
+      assert.equal(typeof note.params.progress, "number");
+      assert.equal(note.params.total, 4);
+      assert.notEqual(note.params.progress, 2);
+      assert.match(note.params.message, /elapsed/);
+    }
   } finally {
     stopped = true;
     clearInterval(timer);

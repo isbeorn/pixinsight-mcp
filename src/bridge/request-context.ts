@@ -1,7 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-export type McpLogLevel = 'debug' | 'info' | 'notice' | 'warning' | 'error';
-
 export interface McpNotification {
   method: string;
   params?: Record<string, unknown>;
@@ -11,6 +9,7 @@ export interface McpRequestContext {
   toolName: string;
   signal?: AbortSignal;
   progressToken?: string | number;
+  progressScope?: { current: number; total: number };
   sendNotification?: (notification: McpNotification) => Promise<void>;
 }
 
@@ -22,6 +21,26 @@ export function runWithRequestContext<T>(ctx: McpRequestContext, fn: () => Promi
 
 export function getRequestContext(): McpRequestContext | undefined {
   return requestContextStorage.getStore();
+}
+
+export function setProgressScope(current: number, total: number): void {
+  const ctx = requestContextStorage.getStore();
+
+  if (!ctx) {
+    return;
+  }
+
+  ctx.progressScope = { current, total };
+}
+
+export function clearProgressScope(): void {
+  const ctx = requestContextStorage.getStore();
+
+  if (!ctx) {
+    return;
+  }
+
+  delete ctx.progressScope;
 }
 
 export async function emitProgress(
@@ -52,29 +71,18 @@ export async function emitProgress(
   }
 }
 
-export async function emitServerLog(
-  level: McpLogLevel,
-  data: unknown,
-  loggerName?: string
+export async function emitHeartbeatProgress(
+  elapsedSec: number,
+  timeoutSec: number,
+  message: string
 ): Promise<void> {
   const ctx = requestContextStorage.getStore();
 
-  if (!ctx || !ctx.sendNotification) {
+  if (ctx?.progressScope) {
+    await emitProgress(ctx.progressScope.current, ctx.progressScope.total, message);
+
     return;
   }
 
-  const params: Record<string, unknown> = {
-    level,
-    data,
-    ...(loggerName ? { logger: loggerName } : {}),
-  };
-
-  try {
-    await ctx.sendNotification({
-      method: 'notifications/message',
-      params,
-    });
-  } catch {
-    // Log notification failures must never abort tool execution.
-  }
+  await emitProgress(elapsedSec, timeoutSec, message);
 }

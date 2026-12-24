@@ -22,7 +22,7 @@ import {
   normalizeWinPathsInCode,
   toPjsrPath,
 } from './platform.js';
-import { emitProgress, getRequestContext } from './request-context.js';
+import { emitHeartbeatProgress, getRequestContext } from './request-context.js';
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(MODULE_DIR, '..', '..');
@@ -475,7 +475,7 @@ export class BridgeClient {
         ? `Waiting for PixInsight (${executing.tool} executing, ${elapsedSec}s elapsed)`
         : `Waiting for PixInsight (${elapsedSec}s elapsed)`;
 
-      await emitProgress(elapsedSec, totalSec, message);
+      await emitHeartbeatProgress(elapsedSec, totalSec, message);
     };
 
     while (Date.now() - startTime < timeoutMs) {
