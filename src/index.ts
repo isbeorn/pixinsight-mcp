@@ -18,6 +18,7 @@ import { registerMaskAndStarTools } from './tools/masks-and-stars.js';
 import { registerMosaicTools } from './tools/mosaic.js';
 import { registerPreprocessingTools } from './tools/preprocessing.js';
 import { registerProcessingTools } from './tools/processing.js';
+import { registerResources } from './tools/resources.js';
 import { registerWorkspaceTools } from './tools/workspace.js';
 
 export function createPixInsightServer(
@@ -55,6 +56,7 @@ export function createPixInsightServer(
   registerProcessingTools(server, client);
   registerMosaicTools(server, client);
   registerBatchTools(server, client);
+  registerResources(server, client, invocationLogger);
 
   // Register client-agnostic workflow prompts (Claude, Antigravity, Codex)
   server.prompt(
