@@ -31,7 +31,7 @@ Mosaic Progress:
 
 ### Phase 1: Capability Check & Dataset Scan
 
-1. Call `ping_pixinsight`, `get_capabilities`, and `list_open_images`.
+1. Call `ping_pixinsight`, `get_capabilities`, and `list_open_images`. Call `start_log_run` with a target `label` (and optional `mirrorPath` inside the output directory, e.g. `<output_dir>/<target>.invocations.jsonl`) so the MCP invocation log isolates this mosaic run.
 2. Call `scan_mosaic_dataset` (`includeFilePaths: true`) on the mosaic root folder to detect panels, per-panel vs. shared flats, bias/darks, cross-filter `RA/Dec` scatter, and ranked `centeredReferenceCandidates` per panel.
 3. Review dataset warnings (missing darks, large pointing scatter `> 2.5'`, missing flats).
 
@@ -90,4 +90,4 @@ Follow [reference/stitching-and-gradients.md](reference/stitching-and-gradients.
    - **Zero `RangeSelection` masks for background desaturation or `SCNR`:** On an `80–150+ MP` mosaic, even a `60 px` mask blur is only `0.5%` of the frame width and creates visible contour borders and isolated mask islands around faint sky transitions! Instead, apply `SCNR` and nebula color enhancement to a clone and blend continuously onto the neutral dark sky using a pixel-wise **$C^1$ Hermite smoothstep** in `PixelMath` (`t = clamp((max(R,G,B) - low) / span, 0, 1); w = t*t*(3 - 2*t)`), which has zero spatial thresholds and cannot form contour borders.
    - **Unmasked uniform `NXT v3` & exact `R = G = B` dark-sky neutralization:** Keep starless GHS anchored well above sky (`SP = med + 3.3–3.6 * MAD`, `LP = 0.14–0.15`), run `NXT v3` **unmasked** so noise grain stays 100% uniform everywhere, skip `LHE` on already-sharp drizzled narrowband filaments, and run exact multi-zone dark-sky `R = G = B` alignment before star reblend.
 2. During final QA, inspect `export_preview` for full frame, a **contrast/saturation-boosted background X-ray check** (confirming zero cutouts, zero blotchy patches, zero mask borders, and color-neutral sky), plus `1:1` crops of **target core**, **bright seam stars**, **seam intersections**, and **dark sky / corners**.
-3. Save the final mosaic as compressed `.xisf` (`save_image(..., compression: "zstd+sh")`), lossless `.png`, and web-ready `.jpg`, and write the required `<output_stem>.history.md` sidecar covering both mosaic assembly and downstream post-processing.
+3. Save the final mosaic as compressed `.xisf` (`save_image(..., compression: "zstd+sh")`), lossless `.png`, and web-ready `.jpg`. Call `get_session_log` (`format: "markdown"`, `mutatingOnly: true`, plus `format: "json"` for read-only stats or composition metrics) and build the required `<output_stem>.history.md` sidecar from the recorded MCP invocation log so both mosaic assembly and downstream post-processing steps carry exact verified parameters.

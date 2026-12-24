@@ -33,7 +33,7 @@ Narrowband Progress:
 
 ### Phase 1: Capability Check & Scan
 
-1. Call `ping_pixinsight`, `get_capabilities`, and `list_open_images`.
+1. Call `ping_pixinsight`, `get_capabilities`, and `list_open_images`. Call `start_log_run` with a target `label` (and optional `mirrorPath` inside the output directory, e.g. `<output_dir>/<target>.invocations.jsonl`) so the MCP invocation log isolates this target.
 2. For raw subframes, call `scan_raw_dataset` to confirm per-filter light/flat counts, dark exposure matches (`darksByExposureSec`), and bias/superbias files.
 3. Match the target type in [reference/target-playbooks.md](reference/target-playbooks.md).
 
@@ -85,17 +85,19 @@ Follow [reference/ghs-and-palettes.md](reference/ghs-and-palettes.md):
 1. Remove residual narrowband star tint with `clean_star_color` (`scnrAmount: 0.65-0.85`, `saturationBoost: 0.10-0.15`).
 2. Reblend onto the starless image using `blend_stars` (`mode: "protected_screen"`, `strength: 0.90-0.95`, `coreProtection: 0.20-0.35`).
 3. Verify `get_image_statistics` and inspect `export_preview` for full frame plus `1:1` crops of **core**, **bright stars** (no halos/pinpricks), and **dark sky** (no color blotches), then save the final master as compressed `.xisf` (`save_image(..., compression: "zstd+sh")`), lossless `.png`, and web-ready `.jpg` with `save_image`.
-4. Write the required processing history sidecar (`<output_stem>.history.md`) alongside the final image and verify every step matches the exact parameters used to produce the final output.
+4. Call `get_session_log` (`format: "markdown"`, `mutatingOnly: true`, plus `format: "json"` if you need measured statistics from read-only steps) and write the required processing history sidecar (`<output_stem>.history.md`) alongside the final image, verifying every step against the recorded MCP invocation log.
 
 ## Processing History Sidecar (Required)
 
 Every finished run MUST produce `<output_stem>.history.md` next to the final image (e.g., `Helix_Final_SHO.history.md` next to `Helix_Final_SHO.xisf`) so a human can replay the workflow step-by-step in PixInsight without the agent.
+
+Always build `<output_stem>.history.md` from `get_session_log` (or the mirrored `.invocations.jsonl` / `~/.pixinsight-mcp/bridge/logs/session-*.jsonl` file) rather than relying on conversation memory.
 
 Include:
 1. **Run Metadata:** Date, target, PixInsight version, pixel scale, source directory, kept/rejected frame counts per filter, alignment reference frame, and final output paths + channel statistics.
 2. **Ordered Replay Steps (1..N):** Every step that contributed to the final image, in exact execution order:
    - **PixInsight Process Name** (and `pixinsight-mcp` tool name)
    - **Target View(s)** and **Active Mask** (`none`, `<maskId>`, or `<maskId> (inverted)`)
-   - **Exact Parameters:** Every numeric value, enum, curve control-point list (`[[x,y], ...]`), DBE sample coordinates, mask settings, PixelMath expression, or custom PJSR block. Never use vague placeholders like "gentle curve" or "default settings".
+   - **Exact Parameters:** Every numeric value, enum, curve control-point list (`[[x,y], ...]`), DBE sample coordinates, mask settings, PixelMath expression, or custom PJSR block taken directly from `get_session_log`. Never use vague placeholders like "gentle curve" or "default settings".
    - **Key Post-Step Check (when measured):** Resulting sky median/MAD or alignment RMS.
-3. **Clean Replay Sequence:** Exclude rolled-back or discarded experiments from the main numbered steps (optionally summarize notable retries or caveats in a separate **Notes** section at the bottom).
+3. **Clean Replay Sequence:** Exclude rolled-back or discarded experiments (flagged by `restore_clone` rollback notes in `get_session_log`) from the main numbered steps (optionally summarize notable retries or caveats in a separate **Notes** section at the bottom).

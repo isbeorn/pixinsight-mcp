@@ -7,6 +7,7 @@ It runs short on-demand PJSR scripts inside your open PixInsight instance (`-x`)
 ## What It Does
 
 - **Interactive processing:** inspect stats and stretched/1:1 previews, clone before risky steps, mask, stretch, combine, and polish.
+- **Exact invocation traceability:** automatically logs every MCP tool call (exact tool name, full validated parameters, timings, status and result summary) to append-only JSONL under `~/.pixinsight-mcp/bridge/logs/` with `start_log_run` and `get_session_log` for generating replayable `.history.md` sidecars.
 - **Full pre-processing & batch runs:** scan raw FITS/XISF folders, calibrate, cosmetic-correct, debayer, grade subframes, run `LocalNormalization`, `2x Drizzle`, and save checkpoints (`batch-manifest.json`).
 - **Auto-detects your plugins:** uses BlurXTerminator, NoiseXTerminator (including v3 color/frequency separation), and StarNet2 or StarXTerminator when installed, falling back to native PixInsight `StarMask` if neither star-removal plugin is present.
 - **Workflows:** OSC, Mono LRGB (+Ha), Mono Narrowband (SHO, Foraxx SHO, HOO, dynamic Foraxx HOO + synthetic RGB stars).
@@ -66,7 +67,7 @@ In `watcher` mode, use `scripts/windows/mcp-pause.bat`, `mcp-resume.bat`, and `m
 
 | Category | Tools |
 |---|---|
-| **Workspace** | `ping_pixinsight`, `get_capabilities`, `describe_process`, `list_open_images`, `open_image`, `save_image`, `clone_image`, `restore_clone`, `close_image`, `purge_undo`, `run_script` |
+| **Workspace** | `ping_pixinsight`, `get_capabilities`, `describe_process`, `list_open_images`, `open_image`, `save_image`, `clone_image`, `restore_clone`, `close_image`, `purge_undo`, `run_script`, `start_log_run`, `get_session_log` |
 | **Inspection** | `get_image_statistics`, `export_preview`, `inspect_fits_headers` |
 | **Pre-Processing** | `scan_raw_dataset`, `integrate_calibration_master`, `calibrate_frames`, `cosmetic_correction`, `debayer_frames`, `measure_subframes`, `local_normalize`, `align_and_integrate`, `align_masters`, `drizzle_integrate` |
 | **Mosaic** | `scan_mosaic_dataset`, `analyze_mosaic_composition`, `stitch_mosaic` (`AstrometricRegistration` / `GradientMergeMosaic`) |

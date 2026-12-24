@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { join } from 'node:path';
 import { z } from 'zod';
 
 import { BridgeClient } from './bridge/client.js';
+import { InvocationLogger, attachInvocationLogging } from './bridge/invocation-log.js';
 import { registerBatchTools } from './tools/batch.js';
 import { registerInspectionTools } from './tools/inspection.js';
 import { registerMaskAndStarTools } from './tools/masks-and-stars.js';
@@ -12,18 +14,26 @@ import { registerPreprocessingTools } from './tools/preprocessing.js';
 import { registerProcessingTools } from './tools/processing.js';
 import { registerWorkspaceTools } from './tools/workspace.js';
 
-export function createPixInsightServer(bridge?: BridgeClient): {
+export function createPixInsightServer(
+  bridge?: BridgeClient,
+  logger?: InvocationLogger
+): {
   server: McpServer;
   bridge: BridgeClient;
+  logger: InvocationLogger;
 } {
   const client = bridge ?? new BridgeClient();
+  const invocationLogger =
+    logger ?? new InvocationLogger(join(client.getConfig().bridgeDir, 'logs'));
   const server = new McpServer({
     name: 'pixinsight-mcp',
     version: '1.0.0',
   });
 
+  attachInvocationLogging(server, invocationLogger);
+
   // Register all tool modules
-  registerWorkspaceTools(server, client);
+  registerWorkspaceTools(server, client, invocationLogger);
   registerInspectionTools(server, client);
   registerMaskAndStarTools(server, client);
   registerPreprocessingTools(server, client);
@@ -95,11 +105,11 @@ export function createPixInsightServer(bridge?: BridgeClient): {
     })
   );
 
-  return { server, bridge: client };
+  return { server, bridge: client, logger: invocationLogger };
 }
 
 async function main(): Promise<void> {
-  const { server, bridge } = createPixInsightServer();
+  const { server, bridge, logger } = createPixInsightServer();
   await bridge.ensureDirectories();
   await bridge.cleanStaleFiles();
 
@@ -108,6 +118,7 @@ async function main(): Promise<void> {
 
   console.error('PixInsight MCP Server v1.0.0 started (stdio transport)');
   console.error(`Bridge directory: ${bridge.getConfig().bridgeDir}`);
+  console.error(`Invocation log: ${logger.getSessionLogPath()}`);
 }
 
 // Run only when executed directly as CLI entry point (not when imported by tests).

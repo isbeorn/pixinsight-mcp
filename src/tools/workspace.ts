@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { z } from 'zod';
 
 import type { BridgeClient } from '../bridge/client.js';
+import type { InvocationLogger } from '../bridge/invocation-log.js';
 import { readPixInsightDatabaseSettings } from '../bridge/pixinsight-settings.js';
 import { toPjsrPath } from '../bridge/platform.js';
 import {
@@ -43,7 +44,11 @@ export function resolveSaveFormatHints(
   return '';
 }
 
-export function registerWorkspaceTools(server: McpServer, bridge: BridgeClient): void {
+export function registerWorkspaceTools(
+  server: McpServer,
+  bridge: BridgeClient,
+  logger?: InvocationLogger
+): void {
   server.tool(
     'ping_pixinsight',
     'Check whether PixInsight is running and responsive over the MCP bridge.',
@@ -404,4 +409,121 @@ export function registerWorkspaceTools(server: McpServer, bridge: BridgeClient):
       }
     }
   );
+
+  if (logger) {
+    server.tool(
+      'start_log_run',
+      'Start a new labeled processing run in the MCP tool invocation log (and optionally mirror JSONL entries to a file next to the target output directory). Call at the beginning of a workflow so get_session_log isolates this target.',
+      {
+        label: z
+          .string()
+          .optional()
+          .describe('Optional target or workflow label (e.g. "M101_Broadband_LRGB")'),
+        mirrorPath: z
+          .string()
+          .optional()
+          .describe(
+            'Optional path to mirror this run JSONL log (e.g. "<outputDir>/M101.invocations.jsonl")'
+          ),
+      },
+      async ({ label, mirrorPath }) => {
+        try {
+          const info = await logger.startRun(label, mirrorPath);
+
+          return okText(JSON.stringify(info, null, 2));
+        } catch (err) {
+          return errText(getErrorMessage(err));
+        }
+      }
+    );
+
+    server.tool(
+      'get_session_log',
+      'Retrieve exact recorded MCP tool invocations (tool names, full validated parameters, timings, status, and result summaries) for traceability and generating replayable <output_stem>.history.md sidecars.',
+      {
+        scope: z
+          .enum(['current_run', 'all_session'])
+          .default('current_run')
+          .describe('Return entries from the active run or the entire MCP session'),
+        mutatingOnly: z
+          .boolean()
+          .default(false)
+          .describe(
+            'When true, include only mutating/workflow tools and omit read-only inspections'
+          ),
+        includeErrors: z
+          .boolean()
+          .default(true)
+          .describe('Include failed tool invocations in the returned entries'),
+        sinceSeq: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe('Return only entries with sequence number strictly greater than this value'),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe('Optional maximum number of most recent matching entries to return'),
+        format: z
+          .enum(['json', 'markdown'])
+          .default('json')
+          .describe('Output format: structured JSON or a Markdown replay draft'),
+        exportPath: z
+          .string()
+          .optional()
+          .describe(
+            'Optional file path to write the filtered log (JSONL if ending in .jsonl, otherwise matching format)'
+          ),
+      },
+      async ({ scope, mutatingOnly, includeErrors, sinceSeq, limit, format, exportPath }) => {
+        try {
+          const entries = await logger.getEntries({
+            scope,
+            mutatingOnly,
+            includeErrors,
+            sinceSeq,
+            limit,
+          });
+          const run = logger.getRunInfo();
+
+          let exportedPath: string | undefined;
+
+          if (exportPath && exportPath.trim().length > 0) {
+            const trimmed = exportPath.trim();
+            const fileFormat = trimmed.toLowerCase().endsWith('.jsonl')
+              ? 'jsonl'
+              : format === 'markdown'
+                ? 'markdown'
+                : 'json';
+            exportedPath = await logger.exportLog(trimmed, entries, fileFormat);
+          }
+
+          if (format === 'markdown') {
+            const draft = logger.formatMarkdownDraft(entries);
+            const prefix = exportedPath ? `Exported Markdown log to \`${exportedPath}\`.\n\n` : '';
+
+            return okText(`${prefix}${draft}`);
+          }
+
+          return okText(
+            JSON.stringify(
+              {
+                run,
+                ...(exportedPath ? { exportedPath } : {}),
+                count: entries.length,
+                entries,
+              },
+              null,
+              2
+            )
+          );
+        } catch (err) {
+          return errText(getErrorMessage(err));
+        }
+      }
+    );
+  }
 }

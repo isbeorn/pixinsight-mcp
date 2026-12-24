@@ -167,3 +167,42 @@ export interface BatchManifest {
   previews: string[];
   warnings: string[];
 }
+
+export type ToolInvocationCategory = 'mutating' | 'read_only' | 'meta';
+
+export type ToolInvocationStatus = 'ok' | 'error';
+
+export interface ToolInvocationRecord {
+  seq: number;
+  id: string;
+  sessionId: string;
+  runId: string;
+  runLabel: string | null;
+  tool: string;
+  category: ToolInvocationCategory;
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  args: Record<string, unknown>;
+  status: ToolInvocationStatus;
+  error?: string;
+  resultSummary?: string;
+}
+
+export interface SessionLogFilter {
+  scope?: 'current_run' | 'all_session';
+  mutatingOnly?: boolean;
+  includeErrors?: boolean;
+  sinceSeq?: number;
+  limit?: number;
+}
+
+export interface LogRunInfo {
+  sessionId: string;
+  sessionLogPath: string;
+  runId: string;
+  runLabel: string | null;
+  mirrorPath: string | null;
+  entryCount: number;
+  runEntryCount: number;
+}

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,6 +46,8 @@ test("MCP stdio server lists expected tools, prompts, and runs dry-run batch pla
       "close_image",
       "purge_undo",
       "run_script",
+      "start_log_run",
+      "get_session_log",
       "get_image_statistics",
       "export_preview",
       "check_bayer_pattern",
@@ -115,6 +117,78 @@ test("MCP stdio server lists expected tools, prompts, and runs dry-run batch pla
     assert.equal(parsed.workflow, "OSC");
     assert.equal(parsed.resolvedStarWorkflow, "starmask");
     assert.ok(Array.isArray(parsed.warnings));
+
+    // Verify invocation logging via start_log_run and get_session_log
+    const mirrorPath = join(tempDir, "out", "M101.invocations.jsonl");
+    const runStartRes = await client.callTool({
+      name: "start_log_run",
+      arguments: {
+        label: "M101_Broadband",
+        mirrorPath,
+      },
+    });
+    const runInfo = JSON.parse(runStartRes.content?.[0]?.text ?? "{}");
+    assert.equal(runInfo.runLabel, "M101_Broadband");
+    assert.equal(runInfo.mirrorPath, mirrorPath);
+
+    await client.callTool({
+      name: "plan_batch_pipeline",
+      arguments: {
+        targetName: "M101",
+        workflow: "LRGB",
+        outputDir: join(tempDir, "out-m101"),
+        stopAfter: "stretched",
+        starMode: "auto",
+      },
+    });
+
+    const currentLogRes = await client.callTool({
+      name: "get_session_log",
+      arguments: {
+        scope: "current_run",
+        format: "json",
+      },
+    });
+    const currentLog = JSON.parse(currentLogRes.content?.[0]?.text ?? "{}");
+    assert.equal(currentLog.run.runLabel, "M101_Broadband");
+    assert.equal(currentLog.entries.length, 2);
+    assert.equal(currentLog.entries[0].tool, "start_log_run");
+    assert.equal(currentLog.entries[1].tool, "plan_batch_pipeline");
+    assert.equal(currentLog.entries[1].args.targetName, "M101");
+    assert.equal(currentLog.entries[1].args.workflow, "LRGB");
+    assert.equal(currentLog.entries[1].status, "ok");
+
+    // Verify JSONL persisted to both session log and mirrored run file
+    const sessionLines = (await readFile(currentLog.run.sessionLogPath, "utf-8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(sessionLines.length, 3);
+    assert.equal(sessionLines[0].args.targetName, "M31");
+
+    const mirrorLines = (await readFile(mirrorPath, "utf-8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(mirrorLines.length, 2);
+    assert.equal(mirrorLines[1].args.targetName, "M101");
+
+    // Export Markdown draft covering the entire session
+    const mdExportPath = join(tempDir, "out", "session-draft.md");
+    const mdRes = await client.callTool({
+      name: "get_session_log",
+      arguments: {
+        scope: "all_session",
+        format: "markdown",
+        exportPath: mdExportPath,
+      },
+    });
+    const mdText = mdRes.content?.[0]?.text ?? "";
+    assert.ok(mdText.includes("Exported Markdown log to"));
+    assert.ok(mdText.includes("`plan_batch_pipeline`"));
+    const exportedMd = await readFile(mdExportPath, "utf-8");
+    assert.ok(exportedMd.includes('"targetName": "M31"'));
+    assert.ok(exportedMd.includes('"targetName": "M101"'));
   } finally {
     await client.close();
     await rm(tempDir, { recursive: true, force: true });

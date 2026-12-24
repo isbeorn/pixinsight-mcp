@@ -31,7 +31,7 @@ Broadband Progress:
 
 ### Phase 1: Capability Check & Scan
 
-1. Call `ping_pixinsight`, `get_capabilities`, and `list_open_images`.
+1. Call `ping_pixinsight`, `get_capabilities`, and `list_open_images`. Call `start_log_run` with a target `label` (and optional `mirrorPath` inside the output directory, e.g. `<output_dir>/<target>.invocations.jsonl`) so the MCP invocation log isolates this target.
 2. For raw data, call `scan_raw_dataset` (`includeFilePaths: true`) to verify OSC Bayer pattern or L/R/G/B/Ha frame counts, flats, and exposure-matched darks.
 3. Pick the **data type branch** (mono, cooled OSC, or DSLR / mirrorless raw) from the file types and headers, as in [reference/preprocessing-broadband.md](reference/preprocessing-broadband.md) section 2. The branch sets bias/dark handling, `cosmetic_correction` CFA mode, drizzle settings, and the SPCC camera curves.
 4. Match the target class in [reference/target-playbooks.md](reference/target-playbooks.md). If a comet or asteroid may be in the field, also follow playbook 4.
@@ -95,17 +95,19 @@ Follow [reference/color-and-stretching.md](reference/color-and-stretching.md):
 1. Keep SPCC-calibrated RGB stars natural: gentle `apply_curves` (`saturation`) boost and light `remove_green_cast(0.20)` only if needed (avoid aggressive magenta removal that strips real K/M red-giant color).
 2. Reblend with `blend_stars` (`mode: "protected_screen"`, `strength: 0.90-1.0`, `coreProtection: 0.20-0.30`).
 3. Inspect `get_image_statistics` and `export_preview` for full frame plus `1:1` crops of **core**, **bright stars**, and **dark sky / corners**, then save the final master as compressed `.xisf` (`save_image(..., compression: "zstd+sh")`), lossless `.png`, and web-ready `.jpg` via `save_image`.
-4. Write the required processing history sidecar (`<output_stem>.history.md`) alongside the final image and verify every step matches the exact parameters used to produce the final output.
+4. Call `get_session_log` (`format: "markdown"`, `mutatingOnly: true`, plus `format: "json"` if you need measured statistics from read-only steps) and write the required processing history sidecar (`<output_stem>.history.md`) alongside the final image, verifying every step against the recorded MCP invocation log.
 
 ## Processing History Sidecar (Required)
 
 Every finished run MUST produce `<output_stem>.history.md` next to the final image (e.g., `M101_Final_RGB.history.md` next to `M101_Final_RGB.xisf`) so a human can replay the workflow step-by-step in PixInsight without the agent.
+
+Always build `<output_stem>.history.md` from `get_session_log` (or the mirrored `.invocations.jsonl` / `~/.pixinsight-mcp/bridge/logs/session-*.jsonl` file) rather than relying on conversation memory.
 
 Include:
 1. **Run Metadata:** Date, target, PixInsight version, pixel scale, source directory, kept/rejected frame counts per filter, alignment reference frame, and final output paths + channel statistics.
 2. **Ordered Replay Steps (1..N):** Every step that contributed to the final image, in exact execution order:
    - **PixInsight Process Name** (and `pixinsight-mcp` tool name)
    - **Target View(s)** and **Active Mask** (`none`, `<maskId>`, or `<maskId> (inverted)`)
-   - **Exact Parameters:** Every numeric value, enum, curve control-point list (`[[x,y], ...]`), DBE sample coordinates, mask settings, PixelMath expression, or custom PJSR block. Never use vague placeholders like "gentle curve" or "default settings".
+   - **Exact Parameters:** Every numeric value, enum, curve control-point list (`[[x,y], ...]`), DBE sample coordinates, mask settings, PixelMath expression, or custom PJSR block taken directly from `get_session_log`. Never use vague placeholders like "gentle curve" or "default settings".
    - **Key Post-Step Check (when measured):** Resulting sky median/MAD or alignment RMS.
-3. **Clean Replay Sequence:** Exclude rolled-back or discarded experiments from the main numbered steps (optionally summarize notable retries or caveats in a separate **Notes** section at the bottom).
+3. **Clean Replay Sequence:** Exclude rolled-back or discarded experiments (flagged by `restore_clone` rollback notes in `get_session_log`) from the main numbered steps (optionally summarize notable retries or caveats in a separate **Notes** section at the bottom).
